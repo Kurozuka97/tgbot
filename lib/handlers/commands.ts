@@ -362,7 +362,8 @@ export function registerCommands(bot: Bot): void {
         : `<code>${escapeHTML(pref.provider)}</code>`
       return ctx.reply(
         `🤖 <b>AI Provider Settings</b>\n\nCurrent: ${current}\n\n<b>Options:</b>\n` +
-        `• /model auto — smart fallback (Groq → Mistral → OpenRouter)\n` +
+        `• /model auto — smart fallback (Zen → Groq → Mistral → OpenRouter)\n` +
+        `• /model zen — force MiMo (OpenCode Zen, free)\n` +
         `• /model groq — force Groq only\n` +
         `• /model mistral — pick from list of models\n` +
         `• /model openrouter — pick from list of free models`,
@@ -396,13 +397,14 @@ export function registerCommands(bot: Bot): void {
       }
     }
 
-    const valid = ['auto', 'groq']
-    if (!valid.includes(arg)) return ctx.reply('❌ Invalid option. Choose: auto, groq, mistral, openrouter')
+    const valid = ['auto', 'zen', 'groq']
+    if (!valid.includes(arg)) return ctx.reply('❌ Invalid option. Choose: auto, zen, groq, mistral, openrouter')
 
     await clearPendingModelSelection(userId)
     await setUserProvider(userId, arg)
     const labels: Record<string, string> = {
       auto: '🔄 Auto fallback (recommended)',
+      zen: '🧠 MiMo via OpenCode Zen (free)',
       groq: '⚡ Groq (fastest)',
     }
     await ctx.reply(`✅ Provider set to <b>${escapeHTML(arg)}</b>\n${labels[arg]}`, { parse_mode: 'HTML' })
