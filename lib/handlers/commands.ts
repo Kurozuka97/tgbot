@@ -12,7 +12,7 @@ import { searchRepos, formatRepo } from '../github'
 import { searchWeb, formatSearchResults, fallbackPrompt } from '../search'
 import {
   chat,
-  getUserProvider, setUserProvider, getFreeModelList, MISTRAL_MODELS,
+  getUserProvider, setUserProvider, getFreeModelList, getZenModelList, MISTRAL_MODELS,
   getHistory, appendExchange, clearHistory,
   getPersona, setPersona, PERSONA_LIST,
   setPendingModelSelection, clearPendingModelSelection,
@@ -363,7 +363,7 @@ export function registerCommands(bot: Bot): void {
       return ctx.reply(
         `🤖 <b>AI Provider Settings</b>\n\nCurrent: ${current}\n\n<b>Options:</b>\n` +
         `• /model auto — smart fallback (Zen → Groq → Mistral → OpenRouter)\n` +
-        `• /model zen — force MiMo (OpenCode Zen, free)\n` +
+        `• /model zen — pick from free Zen models (MiMo, etc.)\n` +
         `• /model groq — force Groq only\n` +
         `• /model mistral — pick from list of models\n` +
         `• /model openrouter — pick from list of free models`,
@@ -397,17 +397,51 @@ export function registerCommands(bot: Bot): void {
       }
     }
 
-    const valid = ['auto', 'zen', 'groq']
-    if (!valid.includes(arg)) return ctx.reply('❌ Invalid option. Choose: auto, zen, groq, mistral, openrouter')
+    if (arg === 'zen') {
+      try {
+        const models = await getZenModelList()
+        const kb = new InlineKeyboard()
+        for (const m of models) kb.text(m, `zen:${m}`).row()
+        return ctx.reply(
+          `🧠 <b>OpenCode Zen — free models (${models.length}):</b>\n\nTap to select.\nType /model auto to cancel.`,
+          { parse_mode: 'HTML', reply_markup: kb }
+        )
+      } catch (err) {
+        return ctx.reply(`❌ Failed to load model list: ${errMsg(err)}`, { parse_mode: 'HTML' })
+      }
+    }
+
+    const valid = ['auto', 'groq']
+    if (!valid.includes(arg)) return ctx.reply('❌ Invalid option. Choose: auto, groq, zen, mistral, openrouter')
 
     await clearPendingModelSelection(userId)
     await setUserProvider(userId, arg)
     const labels: Record<string, string> = {
       auto: '🔄 Auto fallback (recommended)',
-      zen: '🧠 MiMo via OpenCode Zen (free)',
       groq: '⚡ Groq (fastest)',
     }
     await ctx.reply(`✅ Provider set to <b>${escapeHTML(arg)}</b>\n${labels[arg]}`, { parse_mode: 'HTML' })
+  })
+
+  // Zen model picker (inline buttons). Gated like userCommand: banned /
+  // unapproved users can't write prefs, and the model must be in the live list.
+  bot.callbackQuery(/^zen:(.+)$/, async (ctx) => {
+    const userId = ctx.from?.id ?? 0
+    const model = ctx.match[1]
+    if (!isAdmin(userId) && await checkAccess(userId) !== 'ok') {
+      return ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true })
+    }
+    const models = await getZenModelList()
+    if (!models.includes(model)) {
+      return ctx.answerCallbackQuery({ text: '❌ Model no longer available.', show_alert: true })
+    }
+    await clearPendingModelSelection(userId)
+    await setUserProvider(userId, 'zen', model)
+    await ctx.answerCallbackQuery({ text: '✅ Selected' })
+    await ctx.editMessageText(
+      `✅ Provider set to <b>zen</b> → <code>${escapeHTML(model)}</code>`,
+      { parse_mode: 'HTML' }
+    ).catch(() => {})
   })
 
   // ─── Image generation ──────────────────────────────────────────────────────
