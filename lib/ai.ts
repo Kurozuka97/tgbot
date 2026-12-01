@@ -1,5 +1,5 @@
 // Multi-AI provider with automatic fallback
-// Priority: Groq → Mistral → OpenRouter (rotate free models)
+// Priority: Zen (MiMo free) → Groq → Mistral → OpenRouter (rotate free models)
 
 import { db } from './firebase'
 import { sanitizeHTML } from './html'
@@ -238,6 +238,33 @@ export const MISTRAL_MODELS: Record<string, string> = {
   'pixtral': 'pixtral-large-latest',
   'magistral-small': 'magistral-small-latest',
   'magistral-medium': 'magistral-medium-latest',
+}
+
+// ─── OpenCode Zen (MiMo free, OpenAI-compatible) ─────────────────────────────
+// Key: OPENCODE_ZEN_API_KEY. Model override: ZEN_MODEL (default mimo-v2.5-free).
+// MiMo is a reasoning model, so max_tokens is higher than the other providers —
+// reasoning tokens can eat a small budget and leave `content` empty.
+async function zenChat(messages: Message[]): Promise<string> {
+  const key = process.env.OPENCODE_ZEN_API_KEY
+  if (!key) throw new Error('Zen: OPENCODE_ZEN_API_KEY not set')
+  const res = await fetch('https://opencode.ai/zen/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${key}`
+    },
+    body: JSON.stringify({
+      model: process.env.ZEN_MODEL || 'mimo-v2.5-free',
+      messages,
+      max_tokens: 2048
+    }),
+    signal: providerSignal()
+  })
+  if (!res.ok) throw new Error(`Zen: ${res.status}`)
+  const data = await res.json()
+  const text = data.choices?.[0]?.message?.content
+  if (!text || !String(text).trim()) throw new Error('Zen: empty response')
+  return text
 }
 
 // ─── OpenRouter (auto-fetch & rotate all free models) ────────────────────────
@@ -527,6 +554,10 @@ export async function chat(
     { role: 'user', content: userContent }
   ]
 
+  if (provider === 'zen') {
+    try { return sanitizeHTML(await zenChat(messages)) } catch {}
+    return '❌ Zen (MiMo) unavailable. Try /model auto to use fallback.'
+  }
   if (provider === 'groq') {
     try { return sanitizeHTML(await groqChat(messages)) } catch {}
     return '❌ Groq unavailable. Try /model auto to use fallback.'
@@ -545,6 +576,7 @@ export async function chat(
   }
 
   // Auto fallback chain — text only, no pollinations
+  try { return sanitizeHTML(await zenChat(messages)) } catch {}
   try { return sanitizeHTML(await groqChat(messages)) } catch {}
   try { return sanitizeHTML(await mistralChat(messages)) } catch {}
   try { return sanitizeHTML(await openrouterChat(messages)) } catch {}
