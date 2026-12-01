@@ -242,9 +242,41 @@ export const MISTRAL_MODELS: Record<string, string> = {
 
 // ─── OpenCode Zen (MiMo free, OpenAI-compatible) ─────────────────────────────
 // Key: OPENCODE_ZEN_API_KEY. Model override: ZEN_MODEL (default mimo-v2.5-free).
+const ZEN_DEFAULT_MODEL = 'mimo-v2.5-free'
+const ZEN_FALLBACK_MODELS = ['mimo-v2.5-free', 'deepseek-v4-flash-free', 'nemotron-3-ultra-free', 'big-pickle']
+let zenModels: string[] = []
+let zenFetched = 0
+
+// Free Zen models, fetched live (cached 1h). MiMo sorted first. Falls back to a
+// static list if the endpoint is unreachable.
+export async function getZenModelList(): Promise<string[]> {
+  const now = Date.now()
+  if (zenModels.length > 0 && now - zenFetched < 3600000) return zenModels
+  try {
+    const key = process.env.OPENCODE_ZEN_API_KEY
+    const res = await fetch('https://opencode.ai/zen/v1/models', {
+      headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+      signal: providerSignal()
+    })
+    if (!res.ok) throw new Error(`Zen models: ${res.status}`)
+    const data = await res.json()
+    const ids: string[] = (data.data ?? [])
+      .map((m: any) => m?.id)
+      .filter((id: unknown): id is string =>
+        typeof id === 'string' && id.length <= 50 && (id.endsWith('-free') || id === 'big-pickle'))
+      .sort((a: string, b: string) => Number(b.includes('mimo')) - Number(a.includes('mimo')))
+    if (ids.length > 0) {
+      zenModels = ids.slice(0, MAX_SELECTABLE_MODELS)
+      zenFetched = now
+      return zenModels
+    }
+  } catch {}
+  return ZEN_FALLBACK_MODELS
+}
+
 // MiMo is a reasoning model, so max_tokens is higher than the other providers —
 // reasoning tokens can eat a small budget and leave `content` empty.
-async function zenChat(messages: Message[]): Promise<string> {
+async function zenChat(messages: Message[], specificModel?: string): Promise<string> {
   const key = process.env.OPENCODE_ZEN_API_KEY
   if (!key) throw new Error('Zen: OPENCODE_ZEN_API_KEY not set')
   const res = await fetch('https://opencode.ai/zen/v1/chat/completions', {
@@ -254,7 +286,7 @@ async function zenChat(messages: Message[]): Promise<string> {
       'Authorization': `Bearer ${key}`
     },
     body: JSON.stringify({
-      model: process.env.ZEN_MODEL || 'mimo-v2.5-free',
+      model: specificModel || process.env.ZEN_MODEL || ZEN_DEFAULT_MODEL,
       messages,
       max_tokens: 2048
     }),
@@ -555,8 +587,8 @@ export async function chat(
   ]
 
   if (provider === 'zen') {
-    try { return sanitizeHTML(await zenChat(messages)) } catch {}
-    return '❌ Zen (MiMo) unavailable. Try /model auto to use fallback.'
+    try { return sanitizeHTML(await zenChat(messages, specificModel)) } catch {}
+    return '❌ Zen unavailable. Try /model auto to use fallback.'
   }
   if (provider === 'groq') {
     try { return sanitizeHTML(await groqChat(messages)) } catch {}
