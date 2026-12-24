@@ -159,7 +159,11 @@ function bodyError(body: string): string {
   try {
     const json = JSON.parse(body)
     const msg = json?.error?.message ?? json?.message ?? json?.error ?? json?.detail
-    if (typeof msg === 'string') return msg.replace(/\s+/g, ' ').slice(0, 140)
+    if (typeof msg === 'string') {
+      const providerName = json?.error?.metadata?.provider_name
+      const suffix = typeof providerName === 'string' && providerName ? ` (${providerName})` : ''
+      return `${msg.replace(/\s+/g, ' ')}${suffix}`.slice(0, 140)
+    }
   } catch {}
   return body.replace(/\s+/g, ' ').slice(0, 140)
 }
@@ -597,6 +601,11 @@ async function fetchFreeModels(): Promise<string[]> {
   return freeModels
 }
 
+// OpenRouter free models are per-upstream-provider, so a 429/404 on one model
+// says nothing about the key. Chat rotates across a few; the status check and
+// stream path do too.
+const OPENROUTER_ATTEMPTS = 4
+
 function rotateFreeModels(count: number): string[] {
   if (freeModels.length === 0) return []
   const out: string[] = []
@@ -614,7 +623,7 @@ async function openrouterChat(messages: Message[], specificModel?: string): Prom
     candidates = [specificModel]
   } else {
     await fetchFreeModels()
-    candidates = rotateFreeModels(MAX_ATTEMPTS_PER_PROVIDER)
+    candidates = rotateFreeModels(OPENROUTER_ATTEMPTS)
     if (candidates.length === 0) throw new Error('OpenRouter: no free chat models available')
   }
   let lastErr: unknown = new Error('OpenRouter: no free chat models available')
@@ -912,7 +921,7 @@ async function providerModelsToTry(provider: string, specificModel?: string): Pr
       } catch {
         return []
       }
-      return rotateFreeModels(MAX_ATTEMPTS_PER_PROVIDER)
+      return rotateFreeModels(OPENROUTER_ATTEMPTS)
     }
     default:
       return []
@@ -1171,33 +1180,38 @@ export async function chat(
 // ─── Admin diagnostics (/aistatus) ───────────────────────────────────────────
 // Sends a tiny chat request per configured provider so the admin can see the
 // exact error (bad key, retired model, 429 quota, rate limit, ...).
+// OpenRouter gets several free models (its free endpoints are per upstream
+// provider, so one 429 doesn't mean the key/account is broken) — matching the
+// rotation used by chat.
+const CHECK_TIMEOUT_MS = 6000
+
 export async function checkProvider(provider: ModelProvider): Promise<{ ok: boolean; model?: string; detail: string }> {
   const envVar = MODEL_PROVIDER_ENV[provider]
   const key = process.env[envVar]
   if (!key) return { ok: false, detail: `No API key set (${envVar})` }
   try {
-    let model: string
+    let candidates: string[]
     let url: string
     if (provider === 'zen') {
-      model = (await getZenModelList())[0]
+      candidates = (await getZenModelList()).slice(0, 1)
       url = `${ZEN_API_BASE}/chat/completions`
     } else if (provider === 'groq') {
       let live: string[]
       try { live = await getGroqModelList() } catch { live = GROQ_FALLBACK_MODELS }
-      model = live[0]
+      candidates = live.slice(0, 1)
       url = `${GROQ_API_BASE}/chat/completions`
     } else if (provider === 'mistral') {
       let live: string[]
       try { live = await getMistralModelList() } catch { live = MISTRAL_FALLBACK_MODELS }
-      model = live[0]
+      candidates = live.slice(0, 1)
       url = `${MISTRAL_API_BASE}/chat/completions`
     } else {
       const live = await getFreeModelList()
       if (live.length === 0) return { ok: false, detail: 'No free chat models returned' }
-      model = live[0]
+      candidates = live.slice(0, OPENROUTER_ATTEMPTS)
       url = 'https://openrouter.ai/api/v1/chat/completions'
     }
-    if (!model) return { ok: false, detail: 'Model list is empty' }
+    if (candidates.length === 0) return { ok: false, detail: 'Model list is empty' }
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${key}`,
@@ -1206,24 +1220,43 @@ export async function checkProvider(provider: ModelProvider): Promise<{ ok: bool
       headers['HTTP-Referer'] = 'https://kurotgbot.vercel.app'
       headers['X-Title'] = 'KuroTGBot'
     }
-    const res = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'Reply with OK.' }],
-        max_tokens: 128,
-      }),
-      signal: AbortSignal.timeout(8000),
-    })
-    if (!res.ok) {
-      const detail = bodyError(await res.text().catch(() => ''))
-      return { ok: false, model, detail: `HTTP ${res.status}${detail ? ` — ${detail}` : ''}` }
+
+    let last: { ok: boolean; model?: string; detail: string } = { ok: false, detail: 'No models tested' }
+    for (const model of candidates) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'Reply with OK.' }],
+            max_tokens: 128,
+          }),
+          signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+        })
+        if (!res.ok) {
+          const detail = bodyError(await res.text().catch(() => ''))
+          last = { ok: false, model, detail: `HTTP ${res.status}${detail ? ` — ${detail}` : ''}` }
+          // Invalid key / billing / forbidden are account-wide — stop here.
+          if (res.status === 401 || res.status === 402 || res.status === 403) return last
+          continue
+        }
+        const data = await res.json().catch(() => null)
+        const content = data?.choices?.[0]?.message?.content
+        if (!content || !String(content).trim()) {
+          last = { ok: false, model, detail: 'Empty response' }
+          continue
+        }
+        return { ok: true, model, detail: 'Working' }
+      } catch (err) {
+        last = { ok: false, model, detail: errText(err).slice(0, 180) }
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) break
+      }
     }
-    const data = await res.json().catch(() => null)
-    const content = data?.choices?.[0]?.message?.content
-    if (!content || !String(content).trim()) return { ok: false, model, detail: 'Empty response' }
-    return { ok: true, model, detail: 'Working' }
+    if (candidates.length > 1) {
+      return { ...last, detail: `${last.detail} (all ${candidates.length} free models tried)` }
+    }
+    return last
   } catch (err) {
     return { ok: false, detail: errText(err).slice(0, 180) }
   }
