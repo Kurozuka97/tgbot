@@ -1,6 +1,7 @@
 import { webhookCallback } from 'grammy'
 import { timingSafeEqual } from 'crypto'
 import { getBot } from '@/lib/bot'
+import { deliverDueReminders } from '@/lib/reminders'
 
 export const maxDuration = 60
 // firebase-admin + Buffer require the Node runtime (not Edge).
@@ -15,6 +16,10 @@ const PROCESSED_TTL = 5 * 60 * 1000 // 5 minutes
 
 // Memoized webhook adapter (constructed once per warm instance, not per request).
 let webhookHandler: ((req: Request) => Promise<Response>) | null = null
+
+// Throttle for the opportunistic reminder check (per instance).
+let lastReminderCheck = 0
+const REMINDER_CHECK_INTERVAL_MS = 30_000
 
 function cleanupProcessed() {
   const now = Date.now()
@@ -83,6 +88,22 @@ export async function POST(req: Request) {
     if (processed.size > 100) {
       const firstKey = processed.keys().next().value!
       processed.delete(firstKey)
+    }
+  }
+
+  // Opportunistic reminder delivery (primary path — see lib/reminders.ts):
+  // Telegram has no way to push a reminder to us, and Vercel Hobby crons are
+  // daily-only, so piggyback on real traffic. Throttled per instance so the
+  // Firestore query only runs at most once every 30s.
+  if (res.ok) {
+    const now = Date.now()
+    if (now - lastReminderCheck > REMINDER_CHECK_INTERVAL_MS) {
+      lastReminderCheck = now
+      try {
+        await deliverDueReminders(getBot())
+      } catch (err) {
+        console.error('[webhook] opportunistic reminder delivery failed:', err)
+      }
     }
   }
 

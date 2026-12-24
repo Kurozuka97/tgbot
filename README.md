@@ -6,15 +6,27 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 ## Features
 
 - 💬 Free-form AI chat with per-user history, personas, and provider switching
+- 🌊 **Streaming answers** — long replies edit into the chat as tokens arrive instead of going silent
 - 🔍 Live web search (`/search`) — DuckDuckGo HTML, no API key needed
 - 📄 Page summarization, code/story/debate generators
 - 🎨 Image generation (`/imagine`, `/sticker`) — **free via Gemini API tier** (~500 images/day, key from [AI Studio](https://aistudio.google.com/apikey)), or paid via OpenRouter (~$0.01–0.04/image)
 - 🖼️ Photo/document analysis (vision), `/roastme` via caption
+- 🎤 **Voice messages → text** (Groq Whisper, free)
+- 📰 **News** (`/news`) via Google News RSS + AI summary, no API key
+- 🧠 **Quizzes** (`/quiz <topic>`) as native Telegram polls with explanations
+- ⏰ **Reminders** (`/remind 30m …`, `/reminders`) delivered opportunistically + daily cron backstop
+- 🎮 **Games**: tic-tac-toe (`/game`) and rock-paper-scissors (`/rps`)
+- 🌐 **English / Bahasa Melayu UI** (`/lang`, follows your Telegram language by default)
+- ⚙️ **Interactive `/settings` panel** — persona, model, quota, memory, language in one button menu
+- 👥 **Group chat mode** — @mention or reply to the bot in groups; per-chat shared memory
 - 🎮 Fun & utility: jokes, QR, calculator, URL shortener, currency, time,
   Base64/URL encode, MD5/SHA256 hash, GitHub search
-- 🔀 Inline mode: `@bot <query>` and `@bot imagine <prompt>` anywhere
+- 🌤️ Real-time weather (`/weather`) via Open-Meteo — free, no API key
+- 🔀 Inline mode: `@bot <query>` and `@bot imagine <prompt>` anywhere (with answer caching to beat the 10s inline window)
 - 🔒 Admin approval queue, bans, maintenance mode, audit log
 - 📊 Per-user daily AI quota (Firestore counter), `/stats`, `/broadcast`
+- 🛡️ Flood control on utility commands, webhook retry dedupe, SSRF-guarded URL fetching
+- ✅ Test suite (Vitest) + GitHub Actions CI (lint, typecheck, test, build)
 
 ## Setup
 
@@ -38,12 +50,17 @@ Firestore credentials.
 | `ADMIN_ID` | yes | Your numeric Telegram user ID |
 | `WEBHOOK_SECRET` | yes | Random secret (`openssl rand -hex 32`) validated per request |
 | `GROQ_API_KEY` / `MISTRAL_API_KEY` / `OPENROUTER_API_KEY` | one of | AI chat providers |
+| `OPENCODE_ZEN_API_KEY` | no | Free Zen models (MiMo etc.) for `/model zen` |
 | `GEMINI_API_KEY` | no (free images) | `/imagine` + `/sticker` via Gemini free tier — get a key at [AI Studio](https://aistudio.google.com/apikey), ~500 images/day, no credit card |
 | `OPENROUTER_API_KEY` | alt for images | Paid image fallback (~$0.01–0.04/image) when `GEMINI_API_KEY` is unset |
 | `FIREBASE_PROJECT_ID` / `FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY` | yes | Firestore service account |
 | `GITHUB_TOKEN` | no | Higher GitHub search rate limits |
 | `DAILY_AI_LIMIT` | no | Per-user AI calls/day (default `50`) |
 | `LOSSLESS_FETCH_TIMEOUT` | no | Timeout ms for lossless file fetch (default `20000`) |
+| `CRON_SECRET` | no | Protects `/api/cron/reminders` — Vercel Cron sends it as a Bearer token (`openssl rand -hex 32`) |
+
+> **Voice transcription** reuses `GROQ_API_KEY` (Whisper is free on Groq's
+> tier) — no extra key needed.
 
 ### 3. Deploy to Vercel
 
@@ -76,22 +93,53 @@ ngrok http 3000
 npm run build      # production build (works without env vars set)
 npm run lint       # ESLint (next/core-web-vitals)
 npm run typecheck  # tsc --noEmit
+npm test           # Vitest unit tests (pure logic: parsers, sanitizers, games…)
+npm run test:watch # Vitest in watch mode
 ```
 
 ## Project layout
 
 ```
 app/api/webhook/route.ts   webhook entry: secret check → bot.handleUpdate
+app/api/cron/reminders/    daily backstop for reminder delivery (CRON_SECRET)
 lib/bot.ts                 getBot(): builds the grammY Bot, wires handlers
 lib/handlers/              helpers, commands, admin, media, chat (catch-alls)
-lib/ai.ts                  provider clients, model list, history, personas
+lib/ai.ts                  provider clients, streaming (SSE), history, personas
 lib/firebase.ts            Firestore: users, approvals, bans, stats, logs
 lib/access.ts              access gate (approval / ban / maintenance)
-lib/ratelimit.ts           daily AI quota
+lib/ratelimit.ts           daily AI quota + command flood control
 lib/search.ts              DuckDuckGo web search
+lib/news.ts                Google News RSS fetch + parser
+lib/weather.ts             Open-Meteo geocoding + current weather
+lib/quiz.ts                AI quiz prompt + strict-JSON parser
+lib/reminders.ts           Firestore reminders + delivery pass
+lib/games.ts               stateless tic-tac-toe logic (board in callback data)
+lib/i18n.ts                English / Bahasa Melayu strings + language prefs
+lib/transcribe.ts          voice message → text via Groq Whisper
 lib/html.ts                AI-output HTML sanitizer for Telegram
-lib/util.ts                fetch helpers, URL/SSRF validation, formatting
+lib/util.ts                fetch helpers, URL/SSRF validation, duration parsing
+lib/__tests__/             Vitest unit tests
+.github/workflows/ci.yml   CI: lint → typecheck → test → build
 ```
+
+### Group chat mode
+
+In groups the bot only engages when explicitly addressed — reply to one of its
+messages or @mention it. Conversation memory is **per chat** in groups
+(shared transcript), while persona/model/quota stay per user. Commands work
+normally; unapproved users are ignored silently instead of spamming denials.
+
+### Reminder delivery
+
+Telegram can't push reminders to a bot, so delivery works in three layers:
+
+1. **Opportunistic** (primary) — every webhook update checks for due
+   reminders, throttled to once per 30s per instance.
+2. **Daily cron** — `vercel.json` schedules `/api/cron/reminders` at 00:00
+   UTC as a backstop (Vercel Hobby only allows daily crons).
+3. **On demand** — listing `/reminders` also surfaces what's already due.
+
+Delivered reminders are deleted from Firestore; failures retry up to 3 times.
 
 ### Handler registration order matters
 

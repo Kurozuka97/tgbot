@@ -11,11 +11,13 @@
 
 import type { Bot, CallbackQueryContext, CommandContext, Context } from 'grammy'
 import { getAdminId, isAdmin, requireAccess } from '../access'
-import { requireAiQuota } from '../ratelimit'
+import { requireAiQuota, checkFlood } from '../ratelimit'
 
 type CommandHandler = (ctx: CommandContext<Context>, userId: number) => Promise<unknown>
 
-// User command: access-gated, optionally consumes the daily AI quota.
+// User command: access-gated, flood-checked, optionally consumes the daily AI
+// quota. The flood check covers ALL user commands so the utility ones (/qr,
+// /shorten, /github…) can't hammer their external APIs either.
 export function userCommand(
   bot: Bot,
   name: string,
@@ -25,6 +27,9 @@ export function userCommand(
   bot.command(name, async (ctx) => {
     const userId = await requireAccess(ctx)
     if (userId === null) return
+    if (!checkFlood(userId)) {
+      return ctx.reply('⏳ Slow down — try again in a few seconds.').catch(() => {})
+    }
     if (opts.ai && !(await requireAiQuota(ctx, userId))) return
     return handler(ctx, userId)
   })
@@ -96,4 +101,36 @@ export async function notifyFirstActive(bot: Bot, userId: number, what: string):
   } catch (err) {
     console.error('[bot] failed to send first-active notification:', err)
   }
+}
+
+// ─── Group-chat helpers ──────────────────────────────────────────────────────
+
+export function isPrivateChat(ctx: Context): boolean {
+  return (ctx.chat?.type ?? 'private') === 'private'
+}
+
+// In groups the bot only engages when explicitly addressed: a reply to one of
+// its messages, or an @mention of its username (in text or caption).
+export function addressedToBot(ctx: Context): boolean {
+  const msg = ctx.message
+  if (!msg) return false
+  if (msg.reply_to_message?.from?.id === ctx.me?.id) return true
+  const username = ctx.me?.username
+  if (!username) return false
+  const text = `${msg.text ?? ''} ${msg.caption ?? ''}`
+  return new RegExp(`@${username}\\b`, 'i').test(text)
+}
+
+// Strip the bot's own @mention from the text before it reaches the AI.
+export function stripBotMention(ctx: Context, text: string): string {
+  const username = ctx.me?.username
+  if (!username) return text
+  return text.replace(new RegExp(`@${username}\\b`, 'gi'), '').replace(/\s+/g, ' ').trim()
+}
+
+// Conversation-memory key: per-user in private chats, per-chat in groups so
+// everyone in the group shares one transcript.
+export function historyKey(ctx: Context): string {
+  if (ctx.chat && ctx.chat.type !== 'private') return `g${ctx.chat.id}`
+  return String(ctx.from?.id ?? 0)
 }

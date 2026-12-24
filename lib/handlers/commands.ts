@@ -1,12 +1,12 @@
 // User-facing commands. All of these MUST be registered before the catch-all
 // handlers in media.ts / chat.ts — see helpers.ts for why.
 
-import type { Bot } from 'grammy'
+import type { Bot, CallbackQueryContext, Context } from 'grammy'
 import { InlineKeyboard, InputFile } from 'grammy'
-import { userCommand, editOrReply } from './helpers'
+import { userCommand, editOrReply, historyKey } from './helpers'
 import { checkAccess, isAdmin } from '../access'
 import { escapeHTML } from '../html'
-import { errMsg, fetchUrl, formatDuration } from '../util'
+import { errMsg, fetchUrl, formatDuration, parseDuration } from '../util'
 import { evaluate } from 'mathjs'
 import { searchRepos, formatRepo } from '../github'
 import { searchWeb, formatSearchResults, fallbackPrompt } from '../search'
@@ -19,61 +19,25 @@ import {
   generateImage,
 } from '../ai'
 import { addPendingUser } from '../firebase'
+import { getWeather, formatWeather } from '../weather'
+import { searchNews, formatHeadlineList } from '../news'
+import { buildQuizPrompt, parseQuiz } from '../quiz'
+import { addReminder, userReminders, cancelReminder } from '../reminders'
+import { t, getUserLang, setUserLang, type Lang } from '../i18n'
+import { emptyBoard, encodeBoard, decodeBoard, gameOver, botMove, applyMove, type Board } from '../games'
+import { getQuotaStatus } from '../ratelimit'
 
-function helpText(isAdminUser: boolean): string {
-  const adminSection = isAdminUser
-    ? `\n\n<b>👑 Admin:</b>\n` +
-      `/admin — pending requests\n` +
-      `/users — list approved users\n` +
-      `/allow &lt;id&gt; — approve user\n` +
-      `/revoke &lt;id&gt; — remove access\n` +
-      `/ban &lt;id&gt; — permanent ban\n` +
-      `/unban &lt;id&gt; — unban user\n` +
-      `/logs — audit log\n` +
-      `/broadcast &lt;message&gt; — message all users\n` +
-      `/stats — usage statistics\n` +
-      `/maintenance on|off — lock/unlock bot\n`
-    : ''
+// Everything user-facing lives in lib/i18n.ts (English + Bahasa Melayu).
+function helpText(isAdminUser: boolean, lang: Lang): string {
+  return t(lang, 'help.user') + (isAdminUser ? '\n\n' + t(lang, 'help.admin') : '')
+}
 
-  return (
-    `<b>Available Commands:</b>\n\n` +
-    `<b>AI:</b>\n` +
-    `/search &lt;query&gt; — live web search + AI answer\n` +
-    `/weather &lt;city&gt; — weather summary\n` +
-    `/translate &lt;lang&gt; &lt;text&gt; — e.g. /translate ms hello\n` +
-    `/summarize &lt;url&gt; — summarize a webpage\n` +
-    `/explain &lt;topic&gt; — explain anything simply\n` +
-    `/roast &lt;topic&gt; — roast anything 🔥\n` +
-    `/roastme — send a photo with /roastme as the caption\n` +
-    `/debate &lt;topic&gt; — AI argues both sides\n` +
-    `/story &lt;prompt&gt; — generate a short story\n` +
-    `/code &lt;description&gt; — generate code\n` +
-    `/quote — motivational quote\n` +
-    `/model — switch AI provider\n` +
-    `/persona — switch AI personality\n` +
-    `/continue — continue last response\n` +
-    `/clear — clear conversation memory\n\n` +
-    `<b>Humor:</b>\n` +
-    `/joke — random joke 😄\n` +
-    `/darkjoke — dark humour 😈\n` +
-    `/dadjoke — corny dad joke 👨\n\n` +
-    `<b>Image:</b>\n` +
-    `/imagine &lt;prompt&gt; [--anime|--realistic|--pixel|--painting|--sketch]\n` +
-    `/sticker &lt;prompt&gt; — generate sticker\n\n` +
-    `<b>Utility:</b>\n` +
-    `/qr &lt;text&gt; — generate QR code\n` +
-    `/calc &lt;expression&gt; — calculator\n` +
-    `/shorten &lt;url&gt; — shorten a URL\n` +
-    `/currency &lt;amount&gt; &lt;from&gt; &lt;to&gt; — convert currency\n` +
-    `/time &lt;city&gt; — current time anywhere\n` +
-    `/encode &lt;text&gt; — Base64 & URL encode\n` +
-    `/hash &lt;text&gt; — MD5 & SHA256 hash\n` +
-    `/github &lt;query&gt; [count] — search GitHub repos (default 10, max 30)\n\n` +
-    `<b>Inline:</b>\n` +
-    `@botname &lt;query&gt; — AI anywhere\n` +
-    `@botname imagine — image generation hint` +
-    adminSection
-  )
+function formatWhen(ts: number): string {
+  return new Date(ts).toLocaleString('en-MY', {
+    timeZone: 'Asia/Kuala_Lumpur',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  })
 }
 
 export function registerCommands(bot: Bot): void {
@@ -84,34 +48,31 @@ export function registerCommands(bot: Bot): void {
     const firstName = ctx.from?.first_name ?? 'Unknown'
     const languageCode = ctx.from?.language_code
     const admin = isAdmin(userId)
+    const lang = await getUserLang(userId, languageCode)
 
     if (!admin && await checkAccess(userId) === 'banned') {
-      return ctx.reply('🚫 You have been banned from using this bot.')
+      return ctx.reply(t(lang, 'start.banned'))
     }
 
     const status = admin ? 'ok' : await checkAccess(userId)
     if (status === 'ok') {
-      return ctx.reply(helpText(admin), { parse_mode: 'HTML' })
+      return ctx.reply(helpText(admin, lang), { parse_mode: 'HTML' })
     }
     if (status === 'maintenance') {
       // Previously maintenance made isAllowed() false, which dropped every
       // /start into the access-request flow and pinged the admin per user.
-      return ctx.reply('🔧 Under maintenance — please check back later.')
+      return ctx.reply(t(lang, 'start.maintenance'))
     }
 
     const result = await addPendingUser({ userId, username, firstName, languageCode })
 
     if (!result.ok) {
       const wait = formatDuration(result.cooldownMs ?? 0)
-      return ctx.reply(
-        `⏳ You already have a pending request.\n\nPlease wait ${wait} before requesting again.`
-      )
+      return ctx.reply(t(lang, 'start.cooldown', { wait }))
     }
 
     await ctx.reply(
-      `👋 Hey <b>${escapeHTML(firstName)}</b>!\n\n` +
-      `Your access request has been sent to the admin. ` +
-      `You'll be notified once approved. ⏳`,
+      t(lang, 'start.welcome', { name: escapeHTML(firstName) }),
       { parse_mode: 'HTML' }
     )
 
@@ -141,7 +102,9 @@ export function registerCommands(bot: Bot): void {
 
   // /help stays unguarded — denied users need to see how to get access.
   bot.command('help', async (ctx) => {
-    return ctx.reply(helpText(isAdmin(ctx.from?.id ?? 0)), { parse_mode: 'HTML' })
+    const userId = ctx.from?.id ?? 0
+    const lang = await getUserLang(userId, ctx.from?.language_code)
+    return ctx.reply(helpText(isAdmin(userId), lang), { parse_mode: 'HTML' })
   })
 
   // ─── AI commands ───────────────────────────────────────────────────────────
@@ -161,15 +124,19 @@ export function registerCommands(bot: Bot): void {
     await editOrReply(ctx, msg.message_id, result)
   })
 
-  userCommand(bot, 'weather', { ai: true }, async (ctx, userId) => {
+  // Real data now — Open-Meteo geocoding + forecast, no AI quota consumed.
+  // The previous implementation asked the LLM for "typical weather", which
+  // was model knowledge: stale at best, wrong at worst.
+  userCommand(bot, 'weather', { ai: false }, async (ctx) => {
     const city = ctx.match.trim()
-    if (!city) return ctx.reply('Usage: /weather <city>')
+    if (!city) return ctx.reply('Usage: /weather <city>\nExample: /weather Kuala Lumpur')
     const msg = await ctx.reply('🌤️ Checking weather...')
-    const result = await chat(
-      `What is the typical/current weather in ${city}? Provide temperature range (Celsius), humidity, wind, and general conditions. Format nicely with emojis. Note if data may not be real-time.`,
-      [], userId
-    )
-    await editOrReply(ctx, msg.message_id, result)
+    try {
+      const report = await getWeather(city)
+      await editOrReply(ctx, msg.message_id, formatWeather(report))
+    } catch (err) {
+      await editOrReply(ctx, msg.message_id, `❌ ${errMsg(err)}`)
+    }
   })
 
   userCommand(bot, 'translate', { ai: true }, async (ctx, userId) => {
@@ -282,11 +249,12 @@ export function registerCommands(bot: Bot): void {
   })
 
   userCommand(bot, 'continue', { ai: true }, async (ctx, userId) => {
-    const history = await getHistory(userId)
+    const key = historyKey(ctx)
+    const history = await getHistory(key)
     if (history.length === 0) return ctx.reply('💭 No conversation history to continue.')
     const msg = await ctx.reply('💭 Continuing...')
     const result = await chat('Continue from where you left off.', [], userId, history)
-    await appendExchange(userId, 'Continue from where you left off.', result)
+    await appendExchange(key, 'Continue from where you left off.', result)
     await editOrReply(ctx, msg.message_id, result)
   })
 
@@ -347,8 +315,8 @@ export function registerCommands(bot: Bot): void {
     )
   })
 
-  userCommand(bot, 'clear', { ai: false }, async (ctx, userId) => {
-    await clearHistory(userId)
+  userCommand(bot, 'clear', { ai: false }, async (ctx) => {
+    await clearHistory(historyKey(ctx))
     await ctx.reply('🗑️ Conversation memory cleared.')
   })
 
@@ -669,5 +637,453 @@ export function registerCommands(bot: Bot): void {
     } catch (err) {
       await editOrReply(ctx, msg.message_id, `❌ Failed: ${errMsg(err)}`)
     }
+  })
+
+  // ─── News (Google News RSS + AI summary) ───────────────────────────────────
+
+  userCommand(bot, 'news', { ai: true }, async (ctx, userId) => {
+    const query = ctx.match.trim()
+    if (!query) return ctx.reply('Usage: /news <topic>\nExample: /news malaysia economy')
+    const msg = await ctx.reply('📰 Fetching news...')
+    try {
+      const items = await searchNews(query)
+      if (items.length === 0) {
+        return editOrReply(ctx, msg.message_id, `❌ No news found for: ${escapeHTML(query)}`)
+      }
+      const headlines = formatHeadlineList(query, items)
+      const result = await chat(
+        `Here are today's top news headlines about "${query}" (titles and links are already HTML-escaped):\n\n${headlines}\n\n` +
+        `Write a brief, neutral summary of the situation based ONLY on these headlines — 2-4 short bullets. ` +
+        `Keep the existing <a href="..."> links exactly as they are. If the headlines look old or irrelevant, say so in one line.`,
+        [], userId
+      )
+      // Provider failure strings start with ❌ — fall back to the raw list
+      // instead of showing the user an error when the headlines are fine.
+      if (result.startsWith('❌')) {
+        return editOrReply(ctx, msg.message_id, headlines)
+      }
+      await editOrReply(ctx, msg.message_id, `📰 <b>News: ${escapeHTML(query)}</b>\n\n${result}`)
+    } catch (err) {
+      await editOrReply(ctx, msg.message_id, `❌ Failed: ${errMsg(err)}`)
+    }
+  })
+
+  // ─── Quiz (AI-generated Telegram poll) ─────────────────────────────────────
+
+  userCommand(bot, 'quiz', { ai: true }, async (ctx, userId) => {
+    const topic = ctx.match.trim()
+    if (!topic) return ctx.reply('Usage: /quiz <topic>\nExample: /quiz world capitals')
+    const msg = await ctx.reply('🧠 Creating quiz...')
+    try {
+      const raw = await chat(buildQuizPrompt(topic), [], userId)
+      const quiz = parseQuiz(raw)
+      if (!quiz) {
+        return editOrReply(ctx, msg.message_id, '❌ Couldn\'t build a quiz — try again or pick another topic.')
+      }
+      await ctx.api.deleteMessage(ctx.chat.id, msg.message_id).catch(() => {})
+      await ctx.replyWithPoll(quiz.question, quiz.options, {
+        type: 'quiz',
+        is_anonymous: false,
+        // Bot API 9.6 renamed correct_option_id → correct_option_ids (a list).
+        correct_option_ids: [quiz.answer],
+        ...(quiz.explanation ? { explanation: quiz.explanation } : {}),
+      })
+    } catch (err) {
+      await editOrReply(ctx, msg.message_id, `❌ Failed: ${errMsg(err)}`)
+    }
+  })
+
+  // ─── Reminders ─────────────────────────────────────────────────────────────
+
+  userCommand(bot, 'remind', { ai: false }, async (ctx, userId) => {
+    const raw = ctx.match.trim()
+    const m = raw.match(/^(\S+)\s+([\s\S]+)$/)
+    if (!m) {
+      return ctx.reply(
+        'Usage: /remind <time> <text>\n' +
+        'Example: /remind 30m Take out the trash\n\n' +
+        'Formats: 45s, 10m, 2h, 1d, 1h30m (max 30 days)'
+      )
+    }
+    const ms = parseDuration(m[1])
+    if (ms === null) {
+      return ctx.reply('❌ Invalid time. Use formats like 45s, 10m, 2h, 1d, 1h30m.')
+    }
+    if (ms > 30 * 86_400_000) return ctx.reply('❌ Maximum reminder lead time is 30 days.')
+
+    try {
+      await addReminder({ userId, chatId: ctx.chat.id, text: m[2], dueAt: Date.now() + ms })
+      await ctx.reply(
+        `⏰ <b>Reminder set</b> — ${escapeHTML(formatWhen(Date.now() + ms))}\n\n${escapeHTML(m[2])}`,
+        { parse_mode: 'HTML' }
+      )
+    } catch (err) {
+      await ctx.reply(`❌ Failed: ${errMsg(err)}`, { parse_mode: 'HTML' })
+    }
+  })
+
+  userCommand(bot, 'reminders', { ai: false }, async (ctx, userId) => {
+    const list = await userReminders(userId)
+    if (list.length === 0) return ctx.reply('⏰ No upcoming reminders.')
+
+    const lines = list.map((r, i) =>
+      `${i + 1}. ${escapeHTML(r.text)}\n   <i>${escapeHTML(formatWhen(r.dueAt))}</i>`
+    )
+    const kb = new InlineKeyboard()
+    for (const r of list) {
+      kb.text(`❌ ${r.text.slice(0, 30)}`, `rc:${r.id}`).row()
+    }
+    return ctx.reply(
+      `⏰ <b>Upcoming reminders:</b>\n\n${lines.join('\n\n')}`,
+      { parse_mode: 'HTML', reply_markup: kb }
+    )
+  })
+
+  bot.callbackQuery(/^rc:(\w+)$/, async (ctx) => {
+    const userId = ctx.from?.id ?? 0
+    if (!isAdmin(userId) && await checkAccess(userId) !== 'ok') {
+      return ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true })
+    }
+    const cancelled = await cancelReminder(userId, ctx.match[1])
+    await ctx.answerCallbackQuery({
+      text: cancelled ? '❌ Reminder cancelled.' : '⚠️ Reminder not found.',
+    }).catch(() => {})
+    if (cancelled) {
+      await ctx.editMessageText('❌ Reminder cancelled.').catch(() => {})
+    }
+  })
+
+  // ─── Games ─────────────────────────────────────────────────────────────────
+
+  const GAME_MARKS = ['⬜', '❌', '⭕']
+
+  function boardKeyboard(board: Board): InlineKeyboard {
+    // Game over → single button; a stale square click just gets an alert.
+    if (gameOver(board) !== null) {
+      return new InlineKeyboard().text('🔄 New game', `ttt:${encodeBoard(board)}:9`)
+    }
+    const kb = new InlineKeyboard()
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3; col++) {
+        const i = row * 3 + col
+        kb.text(GAME_MARKS[board[i]], `ttt:${encodeBoard(board)}:${i}`)
+      }
+      kb.row()
+    }
+    return kb
+  }
+
+  function gameStatus(board: Board): string {
+    const result = gameOver(board)
+    if (result === 1) return '❌ <b>You win!</b> Well played.'
+    if (result === 2) return '⭕ <b>I win!</b> Better luck next time.'
+    if (result === 'draw') return "🤝 It's a draw."
+    return 'Your move — tap a square. (You are ❌, I am ⭕)'
+  }
+
+  userCommand(bot, 'game', { ai: false }, async (ctx) => {
+    const board = emptyBoard()
+    return ctx.reply(
+      `🎮 <b>Tic-Tac-Toe</b>\n\n${gameStatus(board)}`,
+      { parse_mode: 'HTML', reply_markup: boardKeyboard(board) }
+    )
+  })
+
+  // Board state rides inside the callback data — no server-side game state,
+  // so it survives serverless cold starts (see lib/games.ts).
+  bot.callbackQuery(/^ttt:([012]{9}):(\d)$/, async (ctx) => {
+    const userId = ctx.from?.id ?? 0
+    if (!isAdmin(userId) && await checkAccess(userId) !== 'ok') {
+      return ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true })
+    }
+    const board = decodeBoard(ctx.match[1])
+    const idx = Number(ctx.match[2])
+    if (!board) return ctx.answerCallbackQuery({ text: '❌ Invalid board.', show_alert: true })
+
+    // "New game" button.
+    if (idx === 9) {
+      const fresh = emptyBoard()
+      await ctx.answerCallbackQuery().catch(() => {})
+      return ctx.editMessageText(
+        `🎮 <b>Tic-Tac-Toe</b>\n\n${gameStatus(fresh)}`,
+        { parse_mode: 'HTML', reply_markup: boardKeyboard(fresh) }
+      ).catch(() => {})
+    }
+
+    if (gameOver(board) !== null) {
+      return ctx.answerCallbackQuery({ text: '🏁 Game over — tap New game.', show_alert: false })
+    }
+
+    const afterHuman = applyMove(board, idx, 1)
+    if (!afterHuman) {
+      return ctx.answerCallbackQuery({ text: '⛔ That square is taken.', show_alert: false })
+    }
+
+    // The human might have just won (or drawn) — only then skip the bot move.
+    let finalBoard = afterHuman
+    if (gameOver(finalBoard) === null) {
+      finalBoard = applyMove(finalBoard, botMove(finalBoard), 2) ?? finalBoard
+    }
+
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(
+      `🎮 <b>Tic-Tac-Toe</b>\n\n${gameStatus(finalBoard)}`,
+      { parse_mode: 'HTML', reply_markup: boardKeyboard(finalBoard) }
+    ).catch(() => {})
+  })
+
+  userCommand(bot, 'rps', { ai: false }, async (ctx) => {
+    const EMOJI: Record<string, string> = { rock: '🪨', paper: '📄', scissors: '✂️' }
+    // Malay aliases so /rps gunting works too.
+    const ALIASES: Record<string, string> = {
+      batu: 'rock', kertas: 'paper', gunting: 'scissors',
+      r: 'rock', p: 'paper', s: 'scissors',
+    }
+    const raw = ctx.match.trim().toLowerCase()
+    const you = EMOJI[raw] ? raw : ALIASES[raw]
+    if (!you) return ctx.reply('Usage: /rps <rock|paper|scissors>\nAliases: batu, kertas, gunting')
+
+    const options = Object.keys(EMOJI)
+    const me = options[Math.floor(Math.random() * options.length)]
+
+    let outcome: string
+    if (you === me) {
+      outcome = "🤝 It's a draw!"
+    } else if (
+      (you === 'rock' && me === 'scissors') ||
+      (you === 'paper' && me === 'rock') ||
+      (you === 'scissors' && me === 'paper')
+    ) {
+      outcome = '🎉 You win!'
+    } else {
+      outcome = '😅 I win!'
+    }
+    return ctx.reply(`You: ${EMOJI[you]} vs Me: ${EMOJI[me]}\n\n${outcome}`)
+  })
+
+  // ─── Language ──────────────────────────────────────────────────────────────
+
+  userCommand(bot, 'lang', { ai: false }, async (ctx, userId) => {
+    const arg = ctx.match.trim().toLowerCase()
+    if (!arg) {
+      const current = await getUserLang(userId, ctx.from?.language_code)
+      return ctx.reply(
+        `🌐 Current language: <b>${current === 'ms' ? 'Bahasa Melayu' : 'English'}</b>\n\nUsage: /lang en | /lang ms`,
+        { parse_mode: 'HTML' }
+      )
+    }
+    if (arg !== 'en' && arg !== 'ms') return ctx.reply('❌ Choose: /lang en or /lang ms')
+    await setUserLang(userId, arg)
+    return ctx.reply(
+      t(arg, 'settings.langSet', { name: arg === 'ms' ? 'Bahasa Melayu' : 'English' }),
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  // ─── Settings panel ────────────────────────────────────────────────────────
+
+  function settingsKeyboard(): InlineKeyboard {
+    return new InlineKeyboard()
+      .text('🎭 Persona', 'st:persona')
+      .text('🤖 Model', 'st:model')
+      .row()
+      .text('📊 Quota', 'st:quota')
+      .text('🗑️ Clear memory', 'st:clear')
+      .row()
+      .text('🌐 Language', 'st:lang')
+      .text('❌ Close', 'st:close')
+  }
+
+  // Shared gate for every settings callback: same access rules as commands.
+  // Replies with the denial and returns false when access is missing.
+  async function settingsGate(ctx: CallbackQueryContext<Context>): Promise<boolean> {
+    const userId = ctx.from.id
+    if (!isAdmin(userId) && await checkAccess(userId) !== 'ok') {
+      await ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true }).catch(() => {})
+      return false
+    }
+    return true
+  }
+
+  userCommand(bot, 'settings', { ai: false }, async (ctx, userId) => {
+    const lang = await getUserLang(userId, ctx.from?.language_code)
+    return ctx.reply(t(lang, 'settings.title'), {
+      parse_mode: 'HTML',
+      reply_markup: settingsKeyboard(),
+    })
+  })
+
+  bot.callbackQuery('st:main', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(t(lang, 'settings.title'), {
+      parse_mode: 'HTML',
+      reply_markup: settingsKeyboard(),
+    }).catch(() => {})
+  })
+
+  bot.callbackQuery('st:persona', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const current = await getPersona(ctx.from.id)
+    const kb = new InlineKeyboard()
+    for (const p of PERSONA_LIST) {
+      kb.text(`${p === current ? '✅ ' : ''}${p}`, `st:p:${p}`).row()
+    }
+    kb.text('⬅️ Back', 'st:main')
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(
+      `🎭 <b>Persona</b>\n\nCurrent: <code>${escapeHTML(current)}</code>\nPick a persona:`,
+      { parse_mode: 'HTML', reply_markup: kb }
+    ).catch(() => {})
+  })
+
+  bot.callbackQuery(/^st:p:([a-z0-9_]+)$/, async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const persona = ctx.match[1]
+    if (!PERSONA_LIST.includes(persona)) {
+      return ctx.answerCallbackQuery({ text: '❌ Unknown persona.', show_alert: true })
+    }
+    await setPersona(ctx.from.id, persona)
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery({ text: '✅ Saved' }).catch(() => {})
+    await ctx.editMessageText(t(lang, 'settings.personaSet', { name: persona }), {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text('⬅️ Back', 'st:main'),
+    }).catch(() => {})
+  })
+
+  bot.callbackQuery('st:model', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const kb = new InlineKeyboard()
+      .text('🔄 auto (recommended)', 'st:m:auto')
+      .row()
+      .text('🧠 zen (free)', 'st:m:zen')
+      .text('⚡ groq', 'st:m:groq')
+      .row()
+      .text('🇫🇷 mistral…', 'st:m:mistral')
+      .text('🔀 openrouter…', 'st:m:openrouter')
+      .row()
+      .text('⬅️ Back', 'st:main')
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText('🤖 <b>AI Model</b>\n\nPick a provider:', {
+      parse_mode: 'HTML',
+      reply_markup: kb,
+    }).catch(() => {})
+  })
+
+  async function setModelFromPanel(ctx: CallbackQueryContext<Context>, provider: string, label: string): Promise<void> {
+    await clearPendingModelSelection(ctx.from.id)
+    await setUserProvider(ctx.from.id, provider)
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery({ text: '✅ Saved' }).catch(() => {})
+    await ctx.editMessageText(t(lang, 'settings.modelSet', { name: label }), {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text('⬅️ Back', 'st:model'),
+    }).catch(() => {})
+  }
+
+  bot.callbackQuery(/^st:m:(auto|groq)$/, async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const provider = ctx.match[1]
+    await setModelFromPanel(ctx, provider, provider)
+  })
+
+  bot.callbackQuery('st:m:zen', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    try {
+      const models = await getZenModelList()
+      const kb = new InlineKeyboard()
+      for (const m of models) kb.text(m, `zen:${m}`).row()
+      kb.text('⬅️ Back', 'st:model')
+      await ctx.answerCallbackQuery().catch(() => {})
+      await ctx.editMessageText(
+        `🧠 <b>OpenCode Zen — free models (${models.length})</b>\n\nTap to select.`,
+        { parse_mode: 'HTML', reply_markup: kb }
+      ).catch(() => {})
+    } catch {
+      await ctx.answerCallbackQuery({ text: '❌ Failed to load model list.', show_alert: true }).catch(() => {})
+    }
+  })
+
+  bot.callbackQuery('st:m:mistral', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const modelList = Object.keys(MISTRAL_MODELS)
+    await setPendingModelSelection(ctx.from.id, 'mistral', modelList)
+    const list = modelList.map((m, i) => `${i + 1}. <code>${m}</code>`).join('\n')
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(
+      `🇫🇷 <b>Mistral Models:</b>\n\n${list}\n\nReply with the <b>number</b> to select.`,
+      { parse_mode: 'HTML' }
+    ).catch(() => {})
+  })
+
+  bot.callbackQuery('st:m:openrouter', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    try {
+      const models = await getFreeModelList()
+      await setPendingModelSelection(ctx.from.id, 'openrouter', models)
+      const list = models.map((m, i) => `${i + 1}. <code>${escapeHTML(m)}</code>`).join('\n')
+      await ctx.answerCallbackQuery().catch(() => {})
+      await ctx.editMessageText(
+        `🔀 <b>OpenRouter Free Models (${models.length})</b>\n\n${list}\n\nReply with the <b>number</b> to select.`,
+        { parse_mode: 'HTML' }
+      ).catch(() => {})
+    } catch {
+      await ctx.answerCallbackQuery({ text: '❌ Failed to load model list.', show_alert: true }).catch(() => {})
+    }
+  })
+
+  bot.callbackQuery('st:quota', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    const status = await getQuotaStatus(ctx.from.id)
+    const text = status.unlimited
+      ? t(lang, 'settings.quotaUnlimited')
+      : t(lang, 'settings.quota', { used: status.used, limit: status.limit })
+    await ctx.answerCallbackQuery({ text }).catch(() => {})
+  })
+
+  bot.callbackQuery('st:clear', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await clearHistory(historyKey(ctx))
+    await ctx.answerCallbackQuery({ text: t(lang, 'settings.cleared') }).catch(() => {})
+  })
+
+  bot.callbackQuery('st:lang', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const kb = new InlineKeyboard()
+      .text('🇬🇧 English', 'st:l:en')
+      .text('🇲🇾 Bahasa Melayu', 'st:l:ms')
+      .row()
+      .text('⬅️ Back', 'st:main')
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText('🌐 <b>Language</b>\n\nPilih bahasa / Choose a language:', {
+      parse_mode: 'HTML',
+      reply_markup: kb,
+    }).catch(() => {})
+  })
+
+  bot.callbackQuery(/^st:l:(en|ms)$/, async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const chosen = ctx.match[1] as Lang
+    await setUserLang(ctx.from.id, chosen)
+    const name = chosen === 'ms' ? 'Bahasa Melayu' : 'English'
+    await ctx.answerCallbackQuery({ text: '✅ Saved' }).catch(() => {})
+    await ctx.editMessageText(t(chosen, 'settings.langSet', { name }), {
+      parse_mode: 'HTML',
+      reply_markup: new InlineKeyboard().text('⬅️ Back', 'st:main'),
+    }).catch(() => {})
+  })
+
+  bot.callbackQuery('st:close', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery().catch(() => {})
+    // Empty inline_keyboard removes the buttons from the message.
+    await ctx.editMessageText(t(lang, 'settings.closed'), {
+      reply_markup: { inline_keyboard: [] },
+    }).catch(() => {})
   })
 }

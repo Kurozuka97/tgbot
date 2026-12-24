@@ -3,11 +3,27 @@
 
 import type { Bot, Context } from 'grammy'
 import { requireAccess } from '../access'
-import { requireAiQuota } from '../ratelimit'
-import { editOrReply, notifyFirstActive } from './helpers'
+import { requireAiQuota, checkFlood } from '../ratelimit'
+import { editOrReply, notifyFirstActive, isPrivateChat, addressedToBot } from './helpers'
 import { errMsg, fetchFile } from '../util'
+import { escapeHTML } from '../html'
 import { chat, fileToGenerativePart } from '../ai'
+import { transcribeAudio } from '../transcribe'
 import { trackUsage } from '../firebase'
+
+// Telegram's own getFile limit is 20 MB — voice notes live under it, and
+// Whisper accepts up to 25 MB, so transcription gets the larger budget.
+const MAX_VOICE_SIZE = 20 * 1024 * 1024
+
+// In groups, media is only processed when the bot is explicitly addressed
+// (reply or @mention) — otherwise every photo in a busy group would be fed
+// to the AI. The /roastme caption is itself an explicit instruction, so it
+// counts as addressing the bot.
+function mediaAddressed(ctx: Context, caption: string): boolean {
+  if (isPrivateChat(ctx)) return true
+  if (addressedToBot(ctx)) return true
+  return /^\/roastme(@\w+)?(\s|$)/.test(caption.trim())
+}
 
 // Analyze an image (or a document fed to the AI as a generative part).
 async function analyzeMedia(
@@ -36,12 +52,38 @@ async function analyzeMedia(
 }
 
 export function registerMediaHandlers(bot: Bot): void {
+  // ─── Voice messages → text (Groq Whisper, free) ────────────────────────────
+  // Registered before the other media catch-alls; voice notes carry neither
+  // `audio` nor `document`, so the lossless tagger above never claims them.
+  bot.on('message:voice', async (ctx) => {
+    // Addressed-check FIRST in groups — otherwise every stray voice note from
+    // an unapproved user would get an "Unauthorized" reply.
+    if (!mediaAddressed(ctx, ctx.message.caption ?? '')) return
+    const userId = await requireAccess(ctx)
+    if (userId === null) return
+    if (!checkFlood(userId)) {
+      return ctx.reply('⏳ Slow down — try again in a few seconds.').catch(() => {})
+    }
+
+    const voice = ctx.message.voice
+    const msg = await ctx.reply('🎤 Transcribing...')
+    try {
+      const { buffer, mimeType } = await fetchFile(
+        ctx.api, process.env.BOT_TOKEN!, voice.file_id, voice.file_size, MAX_VOICE_SIZE
+      )
+      const text = await transcribeAudio(buffer, mimeType || 'audio/ogg')
+      await editOrReply(ctx, msg.message_id, `🎤 <b>Voice message:</b>\n\n${escapeHTML(text)}`)
+    } catch (err) {
+      await editOrReply(ctx, msg.message_id, `❌ ${errMsg(err)}`)
+    }
+  })
+
   bot.on('message:photo', async (ctx) => {
+    const caption = ctx.message.caption ?? ''
+    if (!mediaAddressed(ctx, caption)) return
     const userId = await requireAccess(ctx)
     if (userId === null) return
     if (!(await requireAiQuota(ctx, userId))) return
-
-    const caption = ctx.message.caption ?? ''
 
     // /roastme can't be a real command on a photo: grammY does not match
     // commands in captions, and this catch-all swallows photos anyway. So the
@@ -73,6 +115,7 @@ export function registerMediaHandlers(bot: Bot): void {
   })
 
   bot.on('message:document', async (ctx) => {
+    if (!mediaAddressed(ctx, ctx.message.caption ?? '')) return
     const userId = await requireAccess(ctx)
     if (userId === null) return
     if (!(await requireAiQuota(ctx, userId))) return

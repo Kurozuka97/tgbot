@@ -81,10 +81,12 @@ interface Message {
 }
 
 // ─── History & Persona (Firestore) ───────────────────────────────────────────
-export async function getHistory(userId: number): Promise<Message[]> {
+// History keys are strings so GROUP chats can share one transcript per chat
+// (`g<chatId>`) while private chats keep the per-user key (String(userId)).
+export async function getHistory(key: string | number): Promise<Message[]> {
   try {
     if (!db) return []
-    const doc = await db.collection('tgbot_history').doc(String(userId)).get()
+    const doc = await db.collection('tgbot_history').doc(String(key)).get()
     if (!doc.exists) return []
     return doc.data()?.messages ?? []
   } catch { return [] }
@@ -94,13 +96,13 @@ export async function getHistory(userId: number): Promise<Message[]> {
 // two separate transactions, which could interleave with concurrent messages
 // and drop one half of the pair.
 export async function appendExchange(
-  userId: number,
+  key: string | number,
   userText: string,
   assistantText: string,
 ): Promise<void> {
   try {
     if (!db) return
-    const ref = db.collection('tgbot_history').doc(String(userId))
+    const ref = db.collection('tgbot_history').doc(String(key))
     await db.runTransaction(async (t) => {
       const doc = await t.get(ref)
       const messages: Message[] = doc.exists ? (doc.data()?.messages ?? []) : []
@@ -111,10 +113,10 @@ export async function appendExchange(
   } catch {}
 }
 
-export async function clearHistory(userId: number): Promise<void> {
+export async function clearHistory(key: string | number): Promise<void> {
   try {
     if (!db) return
-    await db.collection('tgbot_history').doc(String(userId)).set({ messages: [] })
+    await db.collection('tgbot_history').doc(String(key)).set({ messages: [] })
   } catch {}
 }
 
@@ -157,7 +159,7 @@ async function groqChat(messages: Message[]): Promise<string> {
   return data.choices[0].message.content
 }
 
-async function groqVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string): Promise<string> {
+async function groqVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string, history: Message[] = []): Promise<string> {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -168,6 +170,7 @@ async function groqVision(prompt: string, imageData: string, mimeType: string, s
       model: 'meta-llama/llama-4-scout-17b-16e-instruct',
       messages: [
         { role: 'system', content: systemPrompt },
+        ...history,
         {
           role: 'user',
           content: [
@@ -201,7 +204,7 @@ async function mistralChat(messages: Message[], model = 'mistral-small-latest'):
   return data.choices[0].message.content
 }
 
-async function mistralVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string): Promise<string> {
+async function mistralVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string, history: Message[] = []): Promise<string> {
   const res = await fetch('https://api.mistral.ai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -212,6 +215,7 @@ async function mistralVision(prompt: string, imageData: string, mimeType: string
       model: 'pixtral-large-latest',
       messages: [
         { role: 'system', content: systemPrompt },
+        ...history,
         {
           role: 'user',
           content: [
@@ -543,12 +547,145 @@ export async function clearPendingModelSelection(userId: number): Promise<void> 
   await db.collection('tgbot_prefs').doc(String(userId)).set({ pendingModel: null }, { merge: true })
 }
 
+// ─── Streaming (SSE) ─────────────────────────────────────────────────────────
+// All four providers are OpenAI-compatible, so one SSE parser covers them.
+// onChunk receives the RAW accumulated partial — sanitizing is left to the
+// caller, which only pays for it when it actually edits the message.
+
+export type OnChunk = (partialRaw: string) => void
+
+const STREAM_TIMEOUT_MS = 45_000
+
+interface StreamConfig {
+  url: string
+  headers: Record<string, string>
+  model: string
+  maxTokens: number
+}
+
+// Returns null when the provider has no key configured — callers skip those
+// instead of burning a timeout on a guaranteed 401.
+async function streamConfig(provider: string, specificModel?: string): Promise<StreamConfig | null> {
+  switch (provider) {
+    case 'zen': {
+      const key = process.env.OPENCODE_ZEN_API_KEY
+      if (!key) return null
+      return {
+        url: 'https://opencode.ai/zen/v1/chat/completions',
+        headers: { Authorization: `Bearer ${key}` },
+        model: specificModel || process.env.ZEN_MODEL || ZEN_DEFAULT_MODEL,
+        maxTokens: 2048,
+      }
+    }
+    case 'groq': {
+      const key = process.env.GROQ_API_KEY
+      if (!key) return null
+      return {
+        url: 'https://api.groq.com/openai/v1/chat/completions',
+        headers: { Authorization: `Bearer ${key}` },
+        model: 'llama-3.3-70b-versatile',
+        maxTokens: 1024,
+      }
+    }
+    case 'mistral': {
+      const key = process.env.MISTRAL_API_KEY
+      if (!key) return null
+      return {
+        url: 'https://api.mistral.ai/v1/chat/completions',
+        headers: { Authorization: `Bearer ${key}` },
+        model: specificModel ? MISTRAL_MODELS[specificModel] ?? specificModel : 'mistral-small-latest',
+        maxTokens: 1024,
+      }
+    }
+    case 'openrouter': {
+      const key = process.env.OPENROUTER_API_KEY
+      if (!key) return null
+      let model = specificModel
+      if (!model) {
+        try {
+          const models = await fetchFreeModels()
+          if (models.length === 0) return null
+          model = models[modelIndex % models.length]
+          modelIndex++
+        } catch {
+          return null
+        }
+      }
+      return {
+        url: 'https://openrouter.ai/api/v1/chat/completions',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'HTTP-Referer': 'https://kurotgbot.vercel.app',
+          'X-Title': 'KuroTGBot',
+        },
+        model,
+        maxTokens: 1024,
+      }
+    }
+    default:
+      return null
+  }
+}
+
+async function streamCompletion(
+  config: StreamConfig,
+  messages: Message[],
+  onChunk: OnChunk,
+): Promise<string> {
+  const res = await fetch(config.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...config.headers },
+    body: JSON.stringify({
+      model: config.model,
+      messages,
+      max_tokens: config.maxTokens,
+      stream: true,
+    }),
+    signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
+  })
+  if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`)
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let full = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? '' // keep an incomplete trailing line for next chunk
+    for (const line of lines) {
+      const idx = line.indexOf('data:')
+      if (idx === -1) continue
+      const payload = line.slice(idx + 5).trim()
+      if (!payload || payload === '[DONE]') continue
+      try {
+        const json = JSON.parse(payload)
+        const delta = json?.choices?.[0]?.delta
+        // Only content — reasoning deltas (MiMo etc.) are intentionally dropped.
+        if (typeof delta?.content === 'string' && delta.content.length > 0) {
+          full += delta.content
+          try { onChunk(full) } catch {}
+        }
+      } catch {
+        // Non-JSON keep-alive lines — ignore.
+      }
+    }
+  }
+
+  if (!full.trim()) throw new Error('empty stream response')
+  return full
+}
+
 // ─── Public API ──────────────────────────────────────────────────────────────
 export async function chat(
   prompt: string,
   imageParts: { data: string; mimeType: string }[] = [],
   userId?: number,
-  history: Message[] = []
+  history: Message[] = [],
+  onChunk?: OnChunk,
 ): Promise<string> {
   const pref = userId ? await getUserProvider(userId) : { provider: 'auto' }
   const { provider, model: specificModel } = pref
@@ -561,22 +698,41 @@ export async function chat(
     ? `[System reminder: you are the ${persona} persona. Stay in character for this entire response.]\n\n${prompt}`
     : prompt
 
-  // Vision request
+  // Vision request. Previously this always ran Groq → Mistral → OpenRouter
+  // regardless of the user's provider choice and dropped the persona reminder;
+  // now the pinned provider goes first (when configured) and the persona
+  // reminder travels with the prompt. Zen is skipped for vision — the free
+  // models there don't reliably accept image input.
   if (imageParts.length > 0) {
-    try { return sanitizeHTML(await groqVision(prompt, imageParts[0].data, imageParts[0].mimeType, systemPrompt)) } catch {}
-    try { return sanitizeHTML(await mistralVision(prompt, imageParts[0].data, imageParts[0].mimeType, systemPrompt)) } catch {}
-    const visionMessages: Message[] = [
-      { role: 'system', content: systemPrompt },
-      ...history,
-      {
-        role: 'user',
-        content: [
-          { type: 'image_url', image_url: { url: `data:${imageParts[0].mimeType};base64,${imageParts[0].data}` } },
-          { type: 'text', text: prompt }
-        ]
-      }
-    ]
-    try { return sanitizeHTML(await openrouterChat(visionMessages)) } catch {}
+    const order =
+      provider === 'mistral' ? ['mistral', 'groq', 'openrouter']
+      : provider === 'openrouter' ? ['openrouter', 'groq', 'mistral']
+      : ['groq', 'mistral', 'openrouter']
+
+    for (const p of order) {
+      try {
+        if (p === 'groq' && process.env.GROQ_API_KEY) {
+          return sanitizeHTML(await groqVision(userContent, imageParts[0].data, imageParts[0].mimeType, systemPrompt, history))
+        }
+        if (p === 'mistral' && process.env.MISTRAL_API_KEY) {
+          return sanitizeHTML(await mistralVision(userContent, imageParts[0].data, imageParts[0].mimeType, systemPrompt, history))
+        }
+        if (p === 'openrouter' && process.env.OPENROUTER_API_KEY) {
+          const visionMessages: Message[] = [
+            { role: 'system', content: systemPrompt },
+            ...history,
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: `data:${imageParts[0].mimeType};base64,${imageParts[0].data}` } },
+                { type: 'text', text: userContent }
+              ]
+            }
+          ]
+          return sanitizeHTML(await openrouterChat(visionMessages))
+        }
+      } catch {}
+    }
     return '❌ Image analysis unavailable right now.'
   }
 
@@ -585,6 +741,21 @@ export async function chat(
     ...history,
     { role: 'user', content: userContent }
   ]
+
+  // Streaming path — progressive message edits while tokens arrive. If
+  // streaming fails for every candidate we fall through to the regular
+  // non-streaming chain so the user still gets an answer.
+  if (onChunk) {
+    const order = provider === 'auto' ? ['zen', 'groq', 'mistral', 'openrouter'] : [provider]
+    for (const p of order) {
+      try {
+        const config = await streamConfig(p, specificModel)
+        if (!config) continue
+        const text = await streamCompletion(config, messages, onChunk)
+        return sanitizeHTML(text)
+      } catch {}
+    }
+  }
 
   if (provider === 'zen') {
     try { return sanitizeHTML(await zenChat(messages, specificModel)) } catch {}

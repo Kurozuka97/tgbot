@@ -21,6 +21,29 @@ export function formatDate(ts?: number): string {
   return new Date(ts).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur' })
 }
 
+const UNIT_MS: Record<string, number> = {
+  s: 1000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+}
+
+/**
+ * Parse a human duration into milliseconds: "45s", "10m", "2h", "1d",
+ * "1h30m", "2 d". Returns null when the input isn't a duration — callers
+ * should treat null as a usage error, not zero.
+ */
+export function parseDuration(input: string): number | null {
+  const m = input
+    .trim()
+    .toLowerCase()
+    .match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d)(?:\s*(\d+(?:\.\d+)?)\s*(s|m|h|d))?$/)
+  if (!m) return null
+  let ms = parseFloat(m[1]) * UNIT_MS[m[2]]
+  if (m[3]) ms += parseFloat(m[3]) * UNIT_MS[m[4]]
+  return Number.isFinite(ms) && ms > 0 ? ms : null
+}
+
 // Format an error for a Telegram reply: escaped (so stray < > & can't break
 // the HTML parse), truncated (Telegram rejects > 4096 chars), and capped so we
 // don't dump a giant stack into chat. Full details stay in the server logs.
@@ -43,9 +66,10 @@ export async function fetchFile(
   botToken: string,
   fileId: string,
   fileSize?: number,
+  maxSize: number = MAX_AI_FILE_SIZE,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
-  if (fileSize && fileSize > MAX_AI_FILE_SIZE) {
-    throw new Error(`File is too large for AI analysis (max ${Math.floor(MAX_AI_FILE_SIZE / 1024 / 1024)} MB).`)
+  if (fileSize && fileSize > maxSize) {
+    throw new Error(`File is too large (max ${Math.floor(maxSize / 1024 / 1024)} MB).`)
   }
   const file = await api.getFile(fileId)
   const url = `https://api.telegram.org/file/bot${botToken}/${file.file_path}`
@@ -56,7 +80,11 @@ export async function fetchFile(
   const mimeMap: Record<string, string> = {
     jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
     gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf',
-    txt: 'text/plain', mp4: 'video/mp4'
+    txt: 'text/plain', mp4: 'video/mp4',
+    // Audio extensions — voice notes arrive as .ogg/.opus; these also make
+    // the old "application/octet-stream" default far less common for audio.
+    ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', flac: 'audio/flac', wav: 'audio/wav',
   }
   return { buffer, mimeType: mimeMap[ext] ?? 'application/octet-stream' }
 }
