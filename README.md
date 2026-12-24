@@ -18,6 +18,7 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 - 🎮 **Games**: tic-tac-toe (`/game`) and rock-paper-scissors (`/rps`)
 - 🌐 **English / Bahasa Melayu UI** (`/lang`, follows your Telegram language by default)
 - ⚙️ **Interactive `/settings` panel** — persona, model, quota, memory, language in one button menu
+- 🗂️ **Categorized `/help`** — button menu with AI, Fun & Games, Image, Utility, Settings, Group Tools, Inline (+ Admin) pages, and `/help <category>` shortcuts
 - 👥 **Group chat mode** — @mention or reply to the bot in groups; per-chat shared memory
 - 🧰 **Group tools** — notes (`/save`, `#key` auto-reply), keyword filters (`/filter`), AFK auto-reply (`/afk`), welcome messages (`/setwelcome`), moderation (`/antilink`, `/antiforward`, `/cleanservice`), plus `/id`, `/info`, `/ping`
 - 🎮 Fun & utility: jokes, QR, calculator, URL shortener, currency, time,
@@ -117,6 +118,7 @@ lib/reminders.ts           Firestore reminders + delivery pass
 lib/grouptools.ts          notes/filters, AFK state, welcome config (Firestore)
 lib/games.ts               stateless tic-tac-toe logic (board in callback data)
 lib/i18n.ts                English / Bahasa Melayu strings + language prefs
+lib/help.ts                categorized /help pages + inline keyboard navigation
 lib/transcribe.ts          voice message → text via Groq Whisper
 lib/html.ts                AI-output HTML sanitizer for Telegram
 lib/util.ts                fetch helpers, URL/SSRF validation, duration parsing
@@ -180,4 +182,4 @@ chat. Registering a new command after the catch-alls will silently shadow it.
 - `/allow <id>` approves (and un-bans), `/revoke <id>` removes access,
   `/ban <id>` / `/unban <id>` control permanent bans.
 - `/maintenance on|off` locks the bot for everyone except the admin.
-- Admin sees an extra `/admin` section in `/help`.
+- Admin gets an extra 👑 Admin category in `/help` (button + `/help admin`).

@@ -33,12 +33,11 @@ import {
   parseFilterCommand, normalizeFilterKeyword, saveFilter, listFilters, deleteFilter,
   getGroupSettings, setGroupSetting, type GroupSettings,
 } from '../grouptools'
+import {
+  isHelpCategory, helpMenuKeyboard, helpBackKeyboard, helpMenuText, helpPageText,
+} from '../help'
 
 // Everything user-facing lives in lib/i18n.ts (English + Bahasa Melayu).
-function helpText(isAdminUser: boolean, lang: Lang): string {
-  return t(lang, 'help.user') + (isAdminUser ? '\n\n' + t(lang, 'help.admin') : '')
-}
-
 function formatWhen(ts: number): string {
   return new Date(ts).toLocaleString('en-MY', {
     timeZone: 'Asia/Kuala_Lumpur',
@@ -63,7 +62,10 @@ export function registerCommands(bot: Bot): void {
 
     const status = admin ? 'ok' : await checkAccess(userId)
     if (status === 'ok') {
-      return ctx.reply(helpText(admin, lang), { parse_mode: 'HTML' })
+      return ctx.reply(helpMenuText(lang), {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: helpMenuKeyboard(lang, admin) },
+      })
     }
     if (status === 'maintenance') {
       // Previously maintenance made isAllowed() false, which dropped every
@@ -108,10 +110,54 @@ export function registerCommands(bot: Bot): void {
   })
 
   // /help stays unguarded — denied users need to see how to get access.
+  // Menu with category buttons; `/help <category>` jumps straight to a page.
   bot.command('help', async (ctx) => {
     const userId = ctx.from?.id ?? 0
     const lang = await getUserLang(userId, ctx.from?.language_code)
-    return ctx.reply(helpText(isAdmin(userId), lang), { parse_mode: 'HTML' })
+    const admin = isAdmin(userId)
+    const arg = ctx.match.trim().toLowerCase()
+    if (arg) {
+      if (!isHelpCategory(arg)) {
+        return ctx.reply(t(lang, 'help.unknown'), { parse_mode: 'HTML' })
+      }
+      if (arg === 'admin' && !admin) {
+        return ctx.reply('⛔ Admins only.')
+      }
+      return ctx.reply(helpPageText(lang, arg), {
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: helpBackKeyboard(lang) },
+      })
+    }
+    return ctx.reply(helpMenuText(lang), {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: helpMenuKeyboard(lang, admin) },
+    })
+  })
+
+  // ─── /help category navigation (inline buttons) ────────────────────────────
+  bot.callbackQuery('help:menu', async (ctx) => {
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(helpMenuText(lang), {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: helpMenuKeyboard(lang, isAdmin(ctx.from.id)) },
+    }).catch(() => {})
+  })
+
+  bot.callbackQuery(/^help:cat:([a-z]+)$/, async (ctx) => {
+    const category = ctx.match[1]
+    if (!isHelpCategory(category)) {
+      return ctx.answerCallbackQuery({ text: '❌ Unknown category.', show_alert: true }).catch(() => {})
+    }
+    if (category === 'admin' && !isAdmin(ctx.from.id)) {
+      return ctx.answerCallbackQuery({ text: '⛔ Admins only.', show_alert: true }).catch(() => {})
+    }
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(helpPageText(lang, category), {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: helpBackKeyboard(lang) },
+    }).catch(() => {})
   })
 
   // ─── AI commands ───────────────────────────────────────────────────────────

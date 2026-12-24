@@ -14,88 +14,137 @@ export type Lang = 'en' | 'ms'
 export const LANGS: Lang[] = ['en', 'ms']
 
 const EN: Record<string, string> = {
-  // ── /help ────────────────────────────────────────────────────────────────
-  'help.user': `<b>Available Commands:</b>
+  // ── /help menu & pages ───────────────────────────────────────────────────
+  'help.menu': `📖 <b>Help Menu</b>
 
-<b>AI:</b>
-/search &lt;query&gt; — live web search + AI answer
-/translate &lt;lang&gt; &lt;text&gt; — e.g. /translate ms hello
-/summarize &lt;url&gt; — summarize a webpage
-/explain &lt;topic&gt; — explain anything simply
-/roast &lt;topic&gt; — roast anything 🔥
-/roastme — send a photo with /roastme as the caption
-/debate &lt;topic&gt; — AI argues both sides
-/story &lt;prompt&gt; — generate a short story
-/code &lt;description&gt; — generate code
-/quote — motivational quote
-/news &lt;topic&gt; — latest news + AI summary
-/quiz &lt;topic&gt; — multiple-choice quiz
-/model — switch AI provider
-/persona — switch AI personality
-/settings — settings panel ⚙️
-/continue — continue last response
-/clear — clear conversation memory
+Choose a category:
 
-<b>Fun &amp; Games:</b>
-/joke — random joke 😄
-/darkjoke — dark humour 😈
-/dadjoke — corny dad joke 👨
-/game — tic-tac-toe vs bot ❌⭕
-/rps &lt;rock|paper|scissors&gt; — rock paper scissors
+🤖 <b>AI</b> — chat, search, translate, roast, news, quiz
+🎮 <b>Fun &amp; Games</b> — jokes, tic-tac-toe, rock-paper-scissors
+🎨 <b>Image</b> — generate images &amp; stickers
+🛠️ <b>Utility</b> — weather, time, calculator, reminders, more
+⚙️ <b>Settings</b> — model, persona, language, memory
+👥 <b>Group Tools</b> — notes, filters, AFK, moderation, welcome
+✨ <b>Inline</b> — use the bot in any chat
 
-<b>Image:</b>
-/imagine &lt;prompt&gt; [--anime|--realistic|--pixel|--painting|--sketch]
-/sticker &lt;prompt&gt; — generate sticker
-🎤 voice messages are transcribed automatically
+Tap a category below 👇
+Or type <code>/help &lt;category&gt;</code>, e.g. <code>/help ai</code>`,
+  'help.unknown': `❓ Unknown category — send /help to see the menu.`,
+  'help.back': `⬅️ Back`,
+  'help.btn.ai': `🤖 AI`,
+  'help.btn.fun': `🎮 Fun & Games`,
+  'help.btn.image': `🎨 Image`,
+  'help.btn.utility': `🛠️ Utility`,
+  'help.btn.settings': `⚙️ Settings`,
+  'help.btn.groups': `👥 Groups`,
+  'help.btn.inline': `✨ Inline`,
+  'help.btn.admin': `👑 Admin`,
 
-<b>Utility:</b>
-/weather &lt;city&gt; — real-time weather
-/qr &lt;text&gt; — generate QR code
-/calc &lt;expression&gt; — calculator
-/shorten &lt;url&gt; — shorten a URL
-/currency &lt;amount&gt; &lt;from&gt; &lt;to&gt; — convert currency
-/time &lt;city&gt; — current time anywhere
-/encode &lt;text&gt; — Base64 &amp; URL encode
-/hash &lt;text&gt; — MD5 &amp; SHA256 hash
-/github &lt;query&gt; [count] — search GitHub repos (default 10, max 30)
-/remind &lt;time&gt; &lt;text&gt; — e.g. /remind 30m take out the trash
-/reminders — list &amp; cancel reminders
-/lang en|ms — change UI language
+  'help.cat.ai': `🤖 <b>AI</b>
 
-<b>Group Tools:</b>
-/afk &lt;reason&gt; — set AFK status (auto-reply on mention/reply)
-/save &lt;key&gt; &lt;text&gt; — save a note/filter for this chat
-/notes — list saved notes
-/get &lt;key&gt; — show a saved note
-/delnote &lt;key&gt; — delete a saved note
-/filter &lt;keyword&gt; &lt;text&gt; — auto-reply when the keyword is mentioned (group admins)
-/filters — list keyword filters
-/delfilter &lt;keyword&gt; — delete a keyword filter
-/antilink on|off — delete links from non-admins (group admins)
-/antiforward on|off — delete forwarded messages from non-admins (group admins)
-/cleanservice on|off — auto-delete service messages (group admins)
-/moderation — show moderation settings
-/welcome on|off — toggle welcome messages (group admins)
-/setwelcome &lt;text&gt; — set welcome text ({name} {mention} {chat} {username})
-/id — show chat &amp; user IDs
-/info — user info (reply, @username or id)
-/ping — check bot responsiveness
+<code>/search &lt;query&gt;</code> — live web search + AI answer
+<code>/translate &lt;lang&gt; &lt;text&gt;</code> — e.g. <code>/translate ms hello</code>
+<code>/summarize &lt;url&gt;</code> — summarize a webpage
+<code>/explain &lt;topic&gt;</code> — explain anything simply
+<code>/roast &lt;topic&gt;</code> — roast anything 🔥
+<code>/roastme</code> — send a photo with /roastme as the caption
+<code>/debate &lt;topic&gt;</code> — AI argues both sides
+<code>/story &lt;prompt&gt;</code> — generate a short story
+<code>/code &lt;description&gt;</code> — generate code
+<code>/quote</code> — motivational quote
+<code>/news &lt;topic&gt;</code> — latest news + AI summary
+<code>/quiz &lt;topic&gt;</code> — multiple-choice quiz
+<code>/continue</code> — continue the last response
+<code>/clear</code> — clear conversation memory`,
 
-<b>Inline:</b>
-@botname &lt;query&gt; — AI anywhere
-@botname imagine — image generation hint`,
+  'help.cat.fun': `🎮 <b>Fun &amp; Games</b>
 
-  'help.admin': `<b>👑 Admin:</b>
-/admin — pending requests
-/users — list approved users
-/allow &lt;id&gt; — approve user
-/revoke &lt;id&gt; — remove access
-/ban &lt;id&gt; — permanent ban
-/unban &lt;id&gt; — unban user
-/logs — audit log
-/broadcast &lt;message&gt; — message all users
-/stats — usage statistics
-/maintenance on|off — lock/unlock bot`,
+<code>/joke</code> — random joke 😄
+<code>/darkjoke</code> — dark humour 😈
+<code>/dadjoke</code> — corny dad joke 👨
+<code>/game</code> — tic-tac-toe vs the bot ❌⭕
+<code>/rps &lt;rock|paper|scissors&gt;</code> — rock, paper, scissors`,
+
+  'help.cat.image': `🎨 <b>Image</b>
+
+<code>/imagine &lt;prompt&gt;</code> — generate an image
+Styles: <code>--anime</code> <code>--realistic</code> <code>--pixel</code> <code>--painting</code> <code>--sketch</code>
+<code>/sticker &lt;prompt&gt;</code> — generate a sticker
+
+🎤 Voice messages are transcribed automatically.`,
+
+  'help.cat.utility': `🛠️ <b>Utility</b>
+
+<code>/weather &lt;city&gt;</code> — real-time weather
+<code>/time &lt;city&gt;</code> — current time anywhere
+<code>/calc &lt;expression&gt;</code> — calculator
+<code>/qr &lt;text&gt;</code> — generate a QR code
+<code>/shorten &lt;url&gt;</code> — shorten a URL
+<code>/currency &lt;amount&gt; &lt;from&gt; &lt;to&gt;</code> — convert currency
+<code>/encode &lt;text&gt;</code> — Base64 &amp; URL encode
+<code>/hash &lt;text&gt;</code> — MD5 &amp; SHA256 hash
+<code>/github &lt;query&gt; [count]</code> — search GitHub repos (default 10, max 30)
+<code>/remind &lt;time&gt; &lt;text&gt;</code> — e.g. <code>/remind 30m take out the trash</code>
+<code>/reminders</code> — list &amp; cancel reminders`,
+
+  'help.cat.settings': `⚙️ <b>Settings</b>
+
+<code>/settings</code> — open the settings panel
+<code>/model</code> — switch AI provider
+<code>/persona</code> — switch AI personality
+<code>/lang en|ms</code> — change UI language`,
+
+  'help.cat.groups': `👥 <b>Group Tools</b>
+
+<b>Notes</b>
+<code>/save &lt;key&gt; &lt;text&gt;</code> — save a note (or reply + <code>/save &lt;key&gt;</code>)
+<code>/get &lt;key&gt;</code> — show a saved note
+<code>/notes</code> — list saved notes
+<code>/delnote &lt;key&gt;</code> — delete a saved note
+Send <code>#key</code> anywhere in the chat to trigger a note.
+
+<b>Keyword Filters</b> <i>(group admins)</i>
+<code>/filter &lt;keyword&gt; &lt;text&gt;</code> — auto-reply when the keyword appears
+<code>/filters</code> — list keyword filters
+<code>/delfilter &lt;keyword&gt;</code> — delete a keyword filter
+
+<b>AFK</b>
+<code>/afk [reason]</code> — set AFK status (<code>/afk off</code> to clear)
+
+<b>Moderation</b> <i>(group admins)</i>
+<code>/antilink on|off</code> — delete links from non-admins
+<code>/antiforward on|off</code> — delete forwarded messages from non-admins
+<code>/cleanservice on|off</code> — auto-delete service messages
+<code>/moderation</code> — show moderation settings
+
+<b>Welcome</b> <i>(group admins)</i>
+<code>/welcome on|off</code> — toggle welcome messages
+<code>/setwelcome &lt;text&gt;</code> — set welcome text; placeholders: <code>{name}</code> <code>{mention}</code> <code>{username}</code> <code>{chat}</code>
+
+<b>Info</b>
+<code>/id</code> — show chat &amp; user IDs
+<code>/info [@user|id]</code> — user info (or reply to a message)
+<code>/ping</code> — check bot responsiveness`,
+
+  'help.cat.inline': `✨ <b>Inline Mode</b>
+
+Use the bot in any chat without adding it — type <code>@botname &lt;query&gt;</code>:
+
+<code>@botname &lt;query&gt;</code> — AI answer anywhere
+<code>@botname imagine &lt;prompt&gt;</code> — image prompt (uses /imagine)`,
+
+  'help.cat.admin': `👑 <b>Admin</b>
+
+<code>/admin</code> — pending access requests
+<code>/users</code> — list approved users
+<code>/allow &lt;id&gt;</code> — approve a user
+<code>/revoke &lt;id&gt;</code> — remove access
+<code>/ban &lt;id&gt;</code> — permanently ban a user
+<code>/unban &lt;id&gt;</code> — unban a user
+<code>/logs</code> — audit log
+<code>/broadcast &lt;message&gt;</code> — message all users
+<code>/stats</code> — usage statistics
+<code>/maintenance on|off</code> — lock/unlock the bot`,
 
   // ── /start flow ──────────────────────────────────────────────────────────
   'start.welcome': `👋 Hey <b>{name}</b>!
@@ -130,88 +179,137 @@ Tap a button to configure your bot.`,
 }
 
 const MS: Record<string, string> = {
-  // ── /help ────────────────────────────────────────────────────────────────
-  'help.user': `<b>Senarai Arahan:</b>
+  // ── /help menu & pages ───────────────────────────────────────────────────
+  'help.menu': `📖 <b>Menu Bantuan</b>
 
-<b>AI:</b>
-/search &lt;query&gt; — carian web langsung + jawapan AI
-/translate &lt;lang&gt; &lt;text&gt; — contoh: /translate en hello
-/summarize &lt;url&gt; — ringkasan sesuatu laman web
-/explain &lt;topic&gt; — terangkan apa-aja dengan mudah
-/roast &lt;topic&gt; — roast apa-aja 🔥
-/roastme — hantar foto dengan kapsyen /roastme
-/debate &lt;topic&gt; — AI berhujah dua pihak
-/story &lt;prompt&gt; — hasilkan cerita pendek
-/code &lt;description&gt; — hasilkan kod
-/quote — kata-kata semangat
-/news &lt;topik&gt; — berita terkini + ringkasan AI
-/quiz &lt;topik&gt; — kuiz pelbagai pilihan
-/model — tukar provider AI
-/persona — tukar personaliti AI
-/settings — papan tetapan ⚙️
-/continue — sambung jawapan terakhir
-/clear — bersihkan ingatan perbualan
+Pilih kategori:
 
-<b>Hiburan &amp; Permainan:</b>
-/joke — jenaka rawak 😄
-/darkjoke — jenaka gelap 😈
-/dadjoke — jenaka bapa 👨
-/game — tic-tac-toe lawan bot ❌⭕
-/rps &lt;rock|paper|scissors&gt; — batu gunting kertas
+🤖 <b>AI</b> — sembang, carian, terjemah, roast, berita, kuiz
+🎮 <b>Hiburan &amp; Permainan</b> — jenaka, tic-tac-toe, batu gunting kertas
+🎨 <b>Gambar</b> — jana gambar &amp; stiker
+🛠️ <b>Utiliti</b> — cuaca, masa, kalkulator, peringatan, lain-lain
+⚙️ <b>Tetapan</b> — model, persona, bahasa, ingatan
+👥 <b>Alatan Kumpulan</b> — nota, penapis, AFK, moderasi, aluan
+✨ <b>Inline</b> — guna bot dalam mana-mana sembang
 
-<b>Gambar:</b>
-/imagine &lt;prompt&gt; [--anime|--realistic|--pixel|--painting|--sketch]
-/sticker &lt;prompt&gt; — hasilkan sticker
-🎤 mesej suara akan ditranskrip automatik
+Tekan kategori di bawah 👇
+Atau taip <code>/help &lt;kategori&gt;</code>, contohnya <code>/help ai</code>`,
+  'help.unknown': `❓ Kategori tidak dikenali — hantar /help untuk melihat menu.`,
+  'help.back': `⬅️ Kembali`,
+  'help.btn.ai': `🤖 AI`,
+  'help.btn.fun': `🎮 Hiburan`,
+  'help.btn.image': `🎨 Gambar`,
+  'help.btn.utility': `🛠️ Utiliti`,
+  'help.btn.settings': `⚙️ Tetapan`,
+  'help.btn.groups': `👥 Kumpulan`,
+  'help.btn.inline': `✨ Inline`,
+  'help.btn.admin': `👑 Admin`,
 
-<b>Utiliti:</b>
-/weather &lt;city&gt; — cuaca masa nyata
-/qr &lt;text&gt; — jana kod QR
-/calc &lt;expression&gt; — kalkulator
-/shorten &lt;url&gt; — pendekkan URL
-/currency &lt;amount&gt; &lt;from&gt; &lt;to&gt; — tukaran mata wang
-/time &lt;city&gt; — masa semasa di mana-mana
-/encode &lt;text&gt; — Base64 &amp; URL encode
-/hash &lt;text&gt; — hash MD5 &amp; SHA256
-/github &lt;query&gt; [count] — carian repo GitHub (default 10, maks 30)
-/remind &lt;masa&gt; &lt;teks&gt; — contoh: /remind 30m buang sampah
-/reminders — senarai &amp; batal peringatan
-/lang en|ms — tukar bahasa UI
+  'help.cat.ai': `🤖 <b>AI</b>
 
-<b>Alatan Kumpulan:</b>
-/afk &lt;sebab&gt; — tetapkan status AFK (balas automatik bila disebut/dibalas)
-/save &lt;kunci&gt; &lt;teks&gt; — simpan nota/filter untuk sembang ini
-/notes — senarai nota tersimpan
-/get &lt;kunci&gt; — papar nota tersimpan
-/delnote &lt;kunci&gt; — padam nota tersimpan
-/filter &lt;kata kunci&gt; &lt;teks&gt; — balas automatik bila kata kunci disebut (admin kumpulan)
-/filters — senarai penapis kata kunci
-/delfilter &lt;kata kunci&gt; — padam penapis kata kunci
-/antilink on|off — padam pautan daripada bukan admin (admin kumpulan)
-/antiforward on|off — padam mesej yang diteruskan daripada bukan admin (admin kumpulan)
-/cleanservice on|off — padam automatik mesej servis (admin kumpulan)
-/moderation — tunjuk tetapan moderasi
-/welcome on|off — togol mesej aluan (admin kumpulan)
-/setwelcome &lt;teks&gt; — tetapkan teks aluan ({name} {mention} {chat} {username})
-/id — tunjuk ID sembang &amp; pengguna
-/info — maklumat pengguna (balas, @nama atau id)
-/ping — semak sambutan bot
+<code>/search &lt;query&gt;</code> — carian web langsung + jawapan AI
+<code>/translate &lt;lang&gt; &lt;text&gt;</code> — contoh: <code>/translate en hello</code>
+<code>/summarize &lt;url&gt;</code> — ringkasan sesuatu laman web
+<code>/explain &lt;topic&gt;</code> — terangkan apa-aja dengan mudah
+<code>/roast &lt;topic&gt;</code> — roast apa-aja 🔥
+<code>/roastme</code> — hantar foto dengan kapsyen /roastme
+<code>/debate &lt;topic&gt;</code> — AI berhujah dua pihak
+<code>/story &lt;prompt&gt;</code> — hasilkan cerita pendek
+<code>/code &lt;description&gt;</code> — hasilkan kod
+<code>/quote</code> — kata-kata semangat
+<code>/news &lt;topic&gt;</code> — berita terkini + ringkasan AI
+<code>/quiz &lt;topic&gt;</code> — kuiz pelbagai pilihan
+<code>/continue</code> — sambung jawapan terakhir
+<code>/clear</code> — bersihkan ingatan perbualan`,
 
-<b>Inline:</b>
-@botname &lt;query&gt; — AI di mana-mana
-@botname imagine — penjanaan gambar`,
+  'help.cat.fun': `🎮 <b>Hiburan &amp; Permainan</b>
 
-  'help.admin': `<b>👑 Admin:</b>
-/admin — permintaan menunggu
-/users — senarai pengguna diluluskan
-/allow &lt;id&gt; — luluskan pengguna
-/revoke &lt;id&gt; — tarik akses
-/ban &lt;id&gt; — sekatan kekal
-/unban &lt;id&gt; — buang sekatan
-/logs — log audit
-/broadcast &lt;message&gt; — hantar mesej ke semua pengguna
-/stats — statistik penggunaan
-/maintenance on|off — kunci/buka bot`,
+<code>/joke</code> — jenaka rawak 😄
+<code>/darkjoke</code> — jenaka gelap 😈
+<code>/dadjoke</code> — jenaka bapa 👨
+<code>/game</code> — tic-tac-toe lawan bot ❌⭕
+<code>/rps &lt;rock|paper|scissors&gt;</code> — batu gunting kertas`,
+
+  'help.cat.image': `🎨 <b>Gambar</b>
+
+<code>/imagine &lt;prompt&gt;</code> — hasilkan gambar
+Gaya: <code>--anime</code> <code>--realistic</code> <code>--pixel</code> <code>--painting</code> <code>--sketch</code>
+<code>/sticker &lt;prompt&gt;</code> — hasilkan stiker
+
+🎤 Mesej suara akan ditranskrip automatik.`,
+
+  'help.cat.utility': `🛠️ <b>Utiliti</b>
+
+<code>/weather &lt;city&gt;</code> — cuaca masa nyata
+<code>/time &lt;city&gt;</code> — masa semasa di mana-mana
+<code>/calc &lt;expression&gt;</code> — kalkulator
+<code>/qr &lt;text&gt;</code> — jana kod QR
+<code>/shorten &lt;url&gt;</code> — pendekkan URL
+<code>/currency &lt;amount&gt; &lt;from&gt; &lt;to&gt;</code> — tukaran mata wang
+<code>/encode &lt;text&gt;</code> — Base64 &amp; URL encode
+<code>/hash &lt;text&gt;</code> — hash MD5 &amp; SHA256
+<code>/github &lt;query&gt; [count]</code> — carian repo GitHub (default 10, maks 30)
+<code>/remind &lt;time&gt; &lt;text&gt;</code> — contoh: <code>/remind 30m buang sampah</code>
+<code>/reminders</code> — senarai &amp; batal peringatan`,
+
+  'help.cat.settings': `⚙️ <b>Tetapan</b>
+
+<code>/settings</code> — buka papan tetapan
+<code>/model</code> — tukar provider AI
+<code>/persona</code> — tukar personaliti AI
+<code>/lang en|ms</code> — tukar bahasa UI`,
+
+  'help.cat.groups': `👥 <b>Alatan Kumpulan</b>
+
+<b>Nota</b>
+<code>/save &lt;key&gt; &lt;text&gt;</code> — simpan nota (atau balas + <code>/save &lt;key&gt;</code>)
+<code>/get &lt;key&gt;</code> — papar nota tersimpan
+<code>/notes</code> — senarai nota tersimpan
+<code>/delnote &lt;key&gt;</code> — padam nota tersimpan
+Hantar <code>#key</code> di mana-mana dalam sembang untuk mencetuskan nota.
+
+<b>Penapis Kata Kunci</b> <i>(admin kumpulan)</i>
+<code>/filter &lt;keyword&gt; &lt;text&gt;</code> — balas automatik bila kata kunci muncul
+<code>/filters</code> — senarai penapis kata kunci
+<code>/delfilter &lt;keyword&gt;</code> — padam penapis kata kunci
+
+<b>AFK</b>
+<code>/afk [sebab]</code> — tetapkan status AFK (<code>/afk off</code> untuk buang)
+
+<b>Moderasi</b> <i>(admin kumpulan)</i>
+<code>/antilink on|off</code> — padam pautan daripada bukan admin
+<code>/antiforward on|off</code> — padam mesej diteruskan daripada bukan admin
+<code>/cleanservice on|off</code> — padam automatik mesej servis
+<code>/moderation</code> — tunjuk tetapan moderasi
+
+<b>Aluan</b> <i>(admin kumpulan)</i>
+<code>/welcome on|off</code> — togol mesej aluan
+<code>/setwelcome &lt;text&gt;</code> — tetapkan teks aluan; pemegang tempat: <code>{name}</code> <code>{mention}</code> <code>{username}</code> <code>{chat}</code>
+
+<b>Maklumat</b>
+<code>/id</code> — tunjuk ID sembang &amp; pengguna
+<code>/info [@user|id]</code> — maklumat pengguna (atau balas mesej)
+<code>/ping</code> — semak sambutan bot`,
+
+  'help.cat.inline': `✨ <b>Mod Inline</b>
+
+Guna bot dalam mana-mana sembang tanpa menambahnya — taip <code>@botname &lt;query&gt;</code>:
+
+<code>@botname &lt;query&gt;</code> — jawapan AI di mana-mana
+<code>@botname imagine &lt;prompt&gt;</code> — gesaan gambar (guna /imagine)`,
+
+  'help.cat.admin': `👑 <b>Admin</b>
+
+<code>/admin</code> — permintaan akses menunggu
+<code>/users</code> — senarai pengguna diluluskan
+<code>/allow &lt;id&gt;</code> — luluskan pengguna
+<code>/revoke &lt;id&gt;</code> — tarik akses
+<code>/ban &lt;id&gt;</code> — sekatan kekal
+<code>/unban &lt;id&gt;</code> — buang sekatan
+<code>/logs</code> — log audit
+<code>/broadcast &lt;message&gt;</code> — hantar mesej ke semua pengguna
+<code>/stats</code> — statistik penggunaan
+<code>/maintenance on|off</code> — kunci/buka bot`,
 
   // ── /start flow ──────────────────────────────────────────────────────────
   'start.welcome': `👋 Hai <b>{name}</b>!
