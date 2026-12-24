@@ -266,7 +266,7 @@ async function groqChat(messages: Message[], specificModel?: string): Promise<st
       const detail = bodyError(await res.text().catch(() => ''))
       lastErr = new Error(`Groq (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
       // Invalid key / forbidden won't be fixed by trying another model.
-      if (res.status === 401 || res.status === 403) break
+      if (res.status === 401 || res.status === 402 || res.status === 403) break
       continue
     }
     const data = await res.json()
@@ -415,7 +415,7 @@ async function mistralChat(messages: Message[], specificModel?: string): Promise
     if (!res.ok) {
       const detail = bodyError(await res.text().catch(() => ''))
       lastErr = new Error(`Mistral (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
-      if (res.status === 401 || res.status === 403) break
+      if (res.status === 401 || res.status === 402 || res.status === 403) break
       continue
     }
     const data = await res.json()
@@ -544,7 +544,7 @@ async function zenChat(messages: Message[], specificModel?: string): Promise<str
       const detail = bodyError(await res.text().catch(() => ''))
       lastErr = new Error(`Zen (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
       // 429 is the gateway-wide free-usage limit — another model won't help.
-      if (res.status === 429 || res.status === 401) break
+      if (res.status === 429 || res.status === 401 || res.status === 402 || res.status === 403) break
       continue
     }
     const data = await res.json()
@@ -642,8 +642,8 @@ async function openrouterChat(messages: Message[], specificModel?: string): Prom
     if (!res.ok) {
       const detail = bodyError(await res.text().catch(() => ''))
       lastErr = new Error(`OpenRouter (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
-      // 401/402 = key/credit problem, not model-specific.
-      if (res.status === 401 || res.status === 402) break
+      // 401/402/403 = key/credit/subscription problem, not model-specific.
+      if (res.status === 401 || res.status === 402 || res.status === 403) break
       continue
     }
     const data = await res.json()
@@ -1126,6 +1126,11 @@ export async function chat(
           // A timeout on one model will likely time out on the next too —
           // move on to the next provider instead of burning more time.
           if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) break
+          // Account-wide failures (bad key, billing/subscription, forbidden)
+          // won't change with another model. Zen's 429 is also gateway-wide.
+          const hit = /HTTP (\d{3})\b/.exec(errText(err))
+          const status = hit ? Number(hit[1]) : 0
+          if (status === 401 || status === 402 || status === 403 || (p === 'zen' && status === 429)) break
         }
       }
     }
