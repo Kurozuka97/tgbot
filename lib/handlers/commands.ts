@@ -160,6 +160,16 @@ export function registerCommands(bot: Bot): void {
     }).catch(() => {})
   })
 
+  bot.callbackQuery('help:close', async (ctx) => {
+    const lang = await getUserLang(ctx.from.id, ctx.from.language_code)
+    await ctx.answerCallbackQuery().catch(() => {})
+    // Empty inline_keyboard removes the buttons — mirror of the settings close.
+    await ctx.editMessageText(t(lang, 'help.closed'), {
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [] },
+    }).catch(() => {})
+  })
+
   // ─── AI commands ───────────────────────────────────────────────────────────
 
   userCommand(bot, 'search', { ai: true }, async (ctx, userId) => {

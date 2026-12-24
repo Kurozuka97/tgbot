@@ -28,7 +28,10 @@ describe('helpMenuKeyboard', () => {
   it('shows every non-admin category and hides admin for normal users', () => {
     const kb = helpMenuKeyboard('en', false)
     const buttons = kb.flat()
-    const data = buttons.map(b => b.callback_data).sort()
+    const data = buttons
+      .map(b => b.callback_data)
+      .filter(d => d.startsWith('help:cat:'))
+      .sort()
     expect(data).toEqual(
       HELP_CATEGORIES.filter(c => c !== 'admin').map(c => `help:cat:${c}`).sort()
     )
@@ -38,9 +41,22 @@ describe('helpMenuKeyboard', () => {
 
   it('adds the admin button for admins', () => {
     const buttons = helpMenuKeyboard('en', true).flat()
-    expect(buttons).toHaveLength(HELP_CATEGORIES.length)
+    expect(buttons).toHaveLength(HELP_CATEGORIES.length + 1) // categories + Close
     expect(buttons.some(b => b.callback_data === 'help:cat:admin')).toBe(true)
     expect(buttons.find(b => b.callback_data === 'help:cat:admin')?.text).toContain('Admin')
+  })
+
+  it('puts a close button in the bottom row for everyone', () => {
+    for (const isAdminUser of [false, true]) {
+      const kb = helpMenuKeyboard('en', isAdminUser)
+      const lastRow = kb[kb.length - 1]
+      expect(lastRow).toHaveLength(1)
+      expect(lastRow[0].callback_data).toBe('help:close')
+      expect(lastRow[0].text).toContain('Close')
+    }
+    const msClose = helpMenuKeyboard('ms', false).flat()
+      .find(b => b.callback_data === 'help:close')
+    expect(msClose?.text).toContain('Tutup')
   })
 
   it('localizes labels in Malay', () => {
@@ -52,13 +68,17 @@ describe('helpMenuKeyboard', () => {
 })
 
 describe('helpBackKeyboard', () => {
-  it('is a single back-to-menu button', () => {
+  it('is a back-to-menu + close row', () => {
     const kb = helpBackKeyboard('en')
     expect(kb).toHaveLength(1)
-    expect(kb[0]).toHaveLength(1)
+    expect(kb[0]).toHaveLength(2)
     expect(kb[0][0].callback_data).toBe('help:menu')
     expect(kb[0][0].text).toContain('Back')
-    expect(helpBackKeyboard('ms')[0][0].text).toContain('Kembali')
+    expect(kb[0][1].callback_data).toBe('help:close')
+    expect(kb[0][1].text).toContain('Close')
+    const ms = helpBackKeyboard('ms')[0]
+    expect(ms[0].text).toContain('Kembali')
+    expect(ms[1].text).toContain('Tutup')
   })
 })
 

@@ -3,6 +3,7 @@
 // Callback data:
 //   help:menu          → back to the category menu
 //   help:cat:<name>    → open a category page
+//   help:close         → dismiss the help message (removes the keyboard)
 //
 // Text lives in lib/i18n.ts (help.menu, help.cat.*, help.btn.*, help.back) so
 // both UI languages stay in sync — the i18n test enforces EN/MS key parity.
@@ -30,11 +31,12 @@ export interface HelpButton {
 export type HelpKeyboard = HelpButton[][]
 
 /**
- * Menu keyboard — two-column grid:
+ * Menu keyboard — two-column grid with a close row at the bottom:
  *   [🤖 AI] [🎮 Fun & Games]
  *   [🎨 Image] [🛠️ Utility]
  *   [⚙️ Settings] [👥 Groups]
  *   [✨ Inline] [👑 Admin — admins only]
+ *   [❌ Close]
  */
 export function helpMenuKeyboard(lang: Lang, isAdminUser: boolean): HelpKeyboard {
   const btn = (category: HelpCategory): HelpButton => ({
@@ -48,12 +50,20 @@ export function helpMenuKeyboard(lang: Lang, isAdminUser: boolean): HelpKeyboard
     [btn('inline')],
   ]
   if (isAdminUser) rows[3].push(btn('admin'))
+  rows.push([helpCloseButton(lang)])
   return rows
 }
 
-/** Single "back to menu" button shown under every category page. */
+/** "Back to menu" + "Close" row shown under every category page. */
 export function helpBackKeyboard(lang: Lang): HelpKeyboard {
-  return [[{ text: t(lang, 'help.back'), callback_data: 'help:menu' }]]
+  return [[
+    { text: t(lang, 'help.back'), callback_data: 'help:menu' },
+    helpCloseButton(lang),
+  ]]
+}
+
+function helpCloseButton(lang: Lang): HelpButton {
+  return { text: t(lang, 'help.close'), callback_data: 'help:close' }
 }
 
 export function helpMenuText(lang: Lang): string {

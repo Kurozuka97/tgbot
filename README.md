@@ -18,7 +18,7 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 - 🎮 **Games**: tic-tac-toe (`/game`) and rock-paper-scissors (`/rps`)
 - 🌐 **English / Bahasa Melayu UI** (`/lang`, follows your Telegram language by default)
 - ⚙️ **Interactive `/settings` panel** — persona, model, quota, memory, language in one button menu
-- 🗂️ **Categorized `/help`** — button menu with AI, Fun & Games, Image, Utility, Settings, Group Tools, Inline (+ Admin) pages, and `/help <category>` shortcuts
+- 🗂️ **Categorized `/help`** — button menu with AI, Fun & Games, Image, Utility, Settings, Group Tools, Inline (+ Admin) pages, Back / Close buttons, and `/help <category>` shortcuts
 - 👥 **Group chat mode** — @mention or reply to the bot in groups; per-chat shared memory
 - 🧰 **Group tools** — notes (`/save`, `#key` auto-reply), keyword filters (`/filter`), AFK auto-reply (`/afk`), welcome messages (`/setwelcome`), moderation (`/antilink`, `/antiforward`, `/cleanservice`), plus `/id`, `/info`, `/ping`
 - 🎮 Fun & utility: jokes, QR, calculator, URL shortener, currency, time,
