@@ -62,6 +62,18 @@ const EN: Record<string, string> = {
 /reminders — list &amp; cancel reminders
 /lang en|ms — change UI language
 
+<b>Group Tools:</b>
+/afk &lt;reason&gt; — set AFK status (auto-reply on mention/reply)
+/save &lt;key&gt; &lt;text&gt; — save a note/filter for this chat
+/notes — list saved notes
+/get &lt;key&gt; — show a saved note
+/delnote &lt;key&gt; — delete a saved note
+/welcome on|off — toggle welcome messages (group admins)
+/setwelcome &lt;text&gt; — set welcome text ({name} {mention} {chat} {username})
+/id — show chat &amp; user IDs
+/info — user info (reply, @username or id)
+/ping — check bot responsiveness
+
 <b>Inline:</b>
 @botname &lt;query&gt; — AI anywhere
 @botname imagine — image generation hint`,
@@ -158,6 +170,18 @@ const MS: Record<string, string> = {
 /remind &lt;masa&gt; &lt;teks&gt; — contoh: /remind 30m buang sampah
 /reminders — senarai &amp; batal peringatan
 /lang en|ms — tukar bahasa UI
+
+<b>Alatan Kumpulan:</b>
+/afk &lt;sebab&gt; — tetapkan status AFK (balas automatik bila disebut/dibalas)
+/save &lt;kunci&gt; &lt;teks&gt; — simpan nota/filter untuk sembang ini
+/notes — senarai nota tersimpan
+/get &lt;kunci&gt; — papar nota tersimpan
+/delnote &lt;kunci&gt; — padam nota tersimpan
+/welcome on|off — togol mesej aluan (admin kumpulan)
+/setwelcome &lt;teks&gt; — tetapkan teks aluan ({name} {mention} {chat} {username})
+/id — tunjuk ID sembang &amp; pengguna
+/info — maklumat pengguna (balas, @nama atau id)
+/ping — semak sambutan bot
 
 <b>Inline:</b>
 @botname &lt;query&gt; — AI di mana-mana

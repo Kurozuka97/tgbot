@@ -19,6 +19,7 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 - 🌐 **English / Bahasa Melayu UI** (`/lang`, follows your Telegram language by default)
 - ⚙️ **Interactive `/settings` panel** — persona, model, quota, memory, language in one button menu
 - 👥 **Group chat mode** — @mention or reply to the bot in groups; per-chat shared memory
+- 🧰 **Group tools** — saved notes/filters (`/save`, `#key` auto-reply), AFK auto-reply (`/afk`), welcome messages (`/setwelcome`), plus `/id`, `/info`, `/ping`
 - 🎮 Fun & utility: jokes, QR, calculator, URL shortener, currency, time,
   Base64/URL encode, MD5/SHA256 hash, GitHub search
 - 🌤️ Real-time weather (`/weather`) via Open-Meteo — free, no API key
@@ -103,7 +104,7 @@ npm run test:watch # Vitest in watch mode
 app/api/webhook/route.ts   webhook entry: secret check → bot.handleUpdate
 app/api/cron/reminders/    daily backstop for reminder delivery (CRON_SECRET)
 lib/bot.ts                 getBot(): builds the grammY Bot, wires handlers
-lib/handlers/              helpers, commands, admin, media, chat (catch-alls)
+lib/handlers/              helpers, group, commands, admin, media, chat (catch-alls)
 lib/ai.ts                  provider clients, streaming (SSE), history, personas
 lib/firebase.ts            Firestore: users, approvals, bans, stats, logs
 lib/access.ts              access gate (approval / ban / maintenance)
@@ -113,6 +114,7 @@ lib/news.ts                Google News RSS fetch + parser
 lib/weather.ts             Open-Meteo geocoding + current weather
 lib/quiz.ts                AI quiz prompt + strict-JSON parser
 lib/reminders.ts           Firestore reminders + delivery pass
+lib/grouptools.ts          notes/filters, AFK state, welcome config (Firestore)
 lib/games.ts               stateless tic-tac-toe logic (board in callback data)
 lib/i18n.ts                English / Bahasa Melayu strings + language prefs
 lib/transcribe.ts          voice message → text via Groq Whisper
@@ -128,6 +130,23 @@ In groups the bot only engages when explicitly addressed — reply to one of its
 messages or @mention it. Conversation memory is **per chat** in groups
 (shared transcript), while persona/model/quota stay per user. Commands work
 normally; unapproved users are ignored silently instead of spamming denials.
+
+### Group tools
+
+Ultroid-inspired group utilities, implemented from scratch for grammY +
+Firestore (no code copied from Ultroid, whose AGPL-3.0 license would otherwise
+apply to this project):
+
+| Feature | Commands | Notes |
+|---|---|---|
+| **Notes / filters** | `/save <key> <text>` (or reply + `/save <key>`), `/get <key>`, `/notes`, `/delnote <key>` | Scoped per chat. Sending `#key` anywhere in the chat auto-replies with the saved note. Keys: `a-z 0-9 _ -`, max 32 chars |
+| **AFK** | `/afk [reason]`, `/afk off` | In groups, replying to or @mentioning an AFK user gets an auto-reply. The AFK user's next message clears it. |
+| **Welcome** | `/welcome on\|off`, `/setwelcome <text>` | Group admins only. Placeholders: `{mention}`, `{name}`, `{username}`, `{chat}`. Greets `new_chat_members`. |
+| **Info / health** | `/id`, `/info [@user\|id]` (or reply), `/ping` | `/info` shows ID, username, bio (when available) and AFK state |
+
+> **Privacy mode:** the `#key` auto-replies and AFK pings need the bot to see
+> ordinary group messages. Disable privacy mode in @BotFather (`/setprivacy` →
+> Disable) or make the bot a group admin.
 
 ### Reminder delivery
 

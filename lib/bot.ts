@@ -20,6 +20,7 @@ import { registerLosslessHandler } from './lossless'
 import { registerAdminHandlers } from './handlers/admin'
 import { registerCommands } from './handlers/commands'
 import { registerMediaHandlers } from './handlers/media'
+import { registerGroupHandlers } from './handlers/group'
 import { registerChatHandlers } from './handlers/chat'
 
 let instance: Bot | null = null
@@ -43,6 +44,7 @@ export function getBot(): Bot {
   registerAdminHandlers(bot)
   registerCommands(bot)
   registerMediaHandlers(bot)
+  registerGroupHandlers(bot) // group automations: welcome, AFK, #notes (calls next)
   registerChatHandlers(bot) // keep last
 
   instance = bot

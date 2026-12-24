@@ -3,7 +3,7 @@
 
 import type { Bot, CallbackQueryContext, Context } from 'grammy'
 import { InlineKeyboard, InputFile } from 'grammy'
-import { userCommand, editOrReply, historyKey } from './helpers'
+import { userCommand, editOrReply, historyKey, isPrivateChat } from './helpers'
 import { checkAccess, isAdmin } from '../access'
 import { escapeHTML } from '../html'
 import { errMsg, fetchUrl, formatDuration, parseDuration } from '../util'
@@ -26,6 +26,11 @@ import { addReminder, userReminders, cancelReminder } from '../reminders'
 import { t, getUserLang, setUserLang, type Lang } from '../i18n'
 import { emptyBoard, encodeBoard, decodeBoard, gameOver, botMove, applyMove, type Board } from '../games'
 import { getQuotaStatus } from '../ratelimit'
+import {
+  normalizeNoteKey, saveNote, getNote, listNotes, deleteNote,
+  setAfk, clearAfk, getAfk,
+  getWelcomeConfig, setWelcomeConfig, MAX_WELCOME_LEN,
+} from '../grouptools'
 
 // Everything user-facing lives in lib/i18n.ts (English + Bahasa Melayu).
 function helpText(isAdminUser: boolean, lang: Lang): string {
@@ -1085,5 +1090,241 @@ export function registerCommands(bot: Bot): void {
     await ctx.editMessageText(t(lang, 'settings.closed'), {
       reply_markup: { inline_keyboard: [] },
     }).catch(() => {})
+  })
+
+  // ─── Group tools (Ultroid-inspired: AFK, notes/filters, welcome) ──────────
+
+  userCommand(bot, 'afk', { ai: false }, async (ctx, userId) => {
+    const arg = ctx.match.trim()
+    if (arg.toLowerCase() === 'off' || arg.toLowerCase() === 'back') {
+      const was = await clearAfk(userId)
+      return ctx.reply(was ? '✅ AFK cleared — welcome back!' : 'ℹ️ You are not AFK.')
+    }
+    try {
+      const state = await setAfk(userId, ctx.from?.username, arg)
+      return ctx.reply(
+        `💤 <b>AFK set</b>${state.reason ? `\n💬 ${escapeHTML(state.reason)}` : ''}\n\n` +
+        `Anyone who @mentions you or replies to your messages in this group will be told you're away. ` +
+        `Send any message or /afk off to clear it.`,
+        { parse_mode: 'HTML' }
+      )
+    } catch (err) {
+      return ctx.reply(`❌ Failed: ${errMsg(err)}`)
+    }
+  })
+
+  userCommand(bot, 'save', { ai: false }, async (ctx) => {
+    // Inline: /save <key> <text>   Reply: reply to a message with /save <key>
+    const raw = ctx.match.trim()
+    const m = raw.match(/^(\S+)(?:\s+([\s\S]+))?$/)
+    if (!m) {
+      return ctx.reply(
+        'Usage: /save <key> <text> — or reply to a message with /save <key>\n' +
+        'Example: /save rules Be nice to everyone'
+      )
+    }
+    const key = normalizeNoteKey(m[1])
+    if (!key) {
+      return ctx.reply('❌ Invalid key. Use 1–32 characters: letters, numbers, _ or -.')
+    }
+    const replied = ctx.message?.reply_to_message
+    const repliedText = replied?.text ?? replied?.caption ?? ''
+    const text = (m[2] ?? repliedText).trim()
+    if (!text) return ctx.reply('❌ Nothing to save — add text or reply to a message.')
+    const saved = await saveNote(ctx.chat.id, key, text, ctx.from?.id ?? 0)
+    if (!saved) return ctx.reply('❌ Could not save the note (storage unavailable).')
+    return ctx.reply(
+      `✅ Saved note <code>#${escapeHTML(key)}</code> for this chat.\n\n` +
+      `Trigger it by sending <code>#${escapeHTML(key)}</code> anywhere in this chat.`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  userCommand(bot, 'get', { ai: false }, async (ctx) => {
+    const key = normalizeNoteKey(ctx.match.trim())
+    if (!key) return ctx.reply('Usage: /get <key>\nExample: /get rules')
+    const note = await getNote(ctx.chat.id, key)
+    if (!note) {
+      return ctx.reply(`❌ No note named <code>#${escapeHTML(key)}</code> in this chat.`, { parse_mode: 'HTML' })
+    }
+    return ctx.reply(
+      `<b>#${escapeHTML(note.key)}</b>\n\n${escapeHTML(note.text)}`,
+      { parse_mode: 'HTML', link_preview_options: { is_disabled: true } }
+    )
+  })
+
+  userCommand(bot, 'notes', { ai: false }, async (ctx) => {
+    const list = await listNotes(ctx.chat.id)
+    if (list.length === 0) {
+      return ctx.reply('📝 No saved notes in this chat. Save one with /save <key> <text>.')
+    }
+    const lines = list.map(n => `• <code>#${escapeHTML(n.key)}</code>`)
+    return ctx.reply(`📝 <b>Saved notes in this chat:</b>\n\n${lines.join('\n')}`, { parse_mode: 'HTML' })
+  })
+
+  userCommand(bot, 'delnote', { ai: false }, async (ctx) => {
+    const key = normalizeNoteKey(ctx.match.trim())
+    if (!key) return ctx.reply('Usage: /delnote <key>')
+    const removed = await deleteNote(ctx.chat.id, key)
+    return ctx.reply(
+      removed
+        ? `✅ Deleted note <code>#${escapeHTML(key)}</code>.`
+        : `❌ No note named <code>#${escapeHTML(key)}</code> in this chat.`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  // Group-admin (or bot-admin) check for per-group settings.
+  async function isGroupAdminOrAdmin(ctx: Context, userId: number): Promise<boolean> {
+    if (isAdmin(userId)) return true
+    if (!ctx.chat || ctx.chat.type === 'private') return false
+    try {
+      const member = await ctx.api.getChatMember(ctx.chat.id, userId)
+      return member.status === 'creator' || member.status === 'administrator'
+    } catch {
+      return false
+    }
+  }
+
+  userCommand(bot, 'welcome', { ai: false }, async (ctx, userId) => {
+    if (isPrivateChat(ctx)) return ctx.reply('👥 Use /welcome in a group chat — it greets new members there.')
+    const arg = ctx.match.trim().toLowerCase()
+    const config = await getWelcomeConfig(ctx.chat.id)
+
+    if (arg === 'on' || arg === 'off') {
+      if (!(await isGroupAdminOrAdmin(ctx, userId))) {
+        return ctx.reply('⛔ Only group admins can change welcome settings.')
+      }
+      await setWelcomeConfig(ctx.chat.id, { enabled: arg === 'on' })
+      return ctx.reply(arg === 'on' ? '✅ Welcome messages enabled for this group.' : '✅ Welcome messages disabled.')
+    }
+
+    return ctx.reply(
+      `👋 <b>Welcome messages:</b> ${config.enabled ? '🟢 on' : '🔴 off'}\n\n` +
+      `<b>Template:</b>\n${escapeHTML(config.text)}\n\n` +
+      `Placeholders: <code>{mention}</code> <code>{name}</code> <code>{username}</code> <code>{chat}</code>\n` +
+      `Change: /setwelcome &lt;text&gt; · Toggle: /welcome on|off`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  userCommand(bot, 'setwelcome', { ai: false }, async (ctx, userId) => {
+    if (isPrivateChat(ctx)) return ctx.reply('👥 Use /setwelcome in a group chat.')
+    if (!(await isGroupAdminOrAdmin(ctx, userId))) {
+      return ctx.reply('⛔ Only group admins can change welcome settings.')
+    }
+    const replied = ctx.message?.reply_to_message?.text ?? ''
+    const text = (ctx.match.trim() || replied).trim()
+    if (!text) {
+      return ctx.reply(
+        'Usage: /setwelcome <text>\n' +
+        'Placeholders: {mention} {name} {username} {chat}\n' +
+        'Example: /setwelcome 👋 Welcome to {chat}, {name}!'
+      )
+    }
+    if (text.length > MAX_WELCOME_LEN) {
+      return ctx.reply(`❌ Too long — max ${MAX_WELCOME_LEN} characters.`)
+    }
+    await setWelcomeConfig(ctx.chat.id, { text, enabled: true })
+    return ctx.reply(
+      `✅ Welcome message saved and enabled.\n\n<b>Preview (placeholders raw):</b>\n${escapeHTML(text)}`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  userCommand(bot, 'id', { ai: false }, async (ctx) => {
+    const lines = [`🆔 <b>Chat:</b> <code>${ctx.chat.id}</code>`]
+    if (ctx.from) lines.push(`👤 <b>You:</b> <code>${ctx.from.id}</code>`)
+    lines.push(`💬 <b>Message:</b> <code>${ctx.message?.message_id ?? '-'}</code>`)
+    const replied = ctx.message?.reply_to_message?.from
+    if (replied) {
+      lines.push(`↪️ <b>Replied user:</b> <code>${replied.id}</code> (${escapeHTML(replied.first_name ?? '')})`)
+    }
+    return ctx.reply(lines.join('\n'), { parse_mode: 'HTML' })
+  })
+
+  userCommand(bot, 'info', { ai: false }, async (ctx) => {
+    const arg = ctx.match.trim()
+    let target: {
+      id: number
+      first_name?: string
+      last_name?: string
+      username?: string
+      is_bot?: boolean
+      bio?: string
+    } | null = null
+
+    try {
+      const replied = ctx.message?.reply_to_message?.from
+      if (replied) {
+        target = {
+          id: replied.id,
+          first_name: replied.first_name,
+          last_name: replied.last_name,
+          username: replied.username,
+          is_bot: replied.is_bot,
+        }
+      } else if (arg) {
+        const query = /^-?\d+$/.test(arg) ? Number(arg) : arg
+        const chat = await ctx.api.getChat(query)
+        if (chat.type !== 'private') {
+          return ctx.reply(
+            `🏠 <b>${escapeHTML(chat.title ?? 'Chat')}</b>\n` +
+            `🆔 <code>${chat.id}</code>\n` +
+            `👥 Type: ${chat.type}` +
+            (chat.username ? `\n🔗 @${escapeHTML(chat.username)}` : ''),
+            { parse_mode: 'HTML' }
+          )
+        }
+        target = {
+          id: chat.id,
+          first_name: chat.first_name,
+          last_name: chat.last_name,
+          username: chat.username,
+          is_bot: (chat as { is_bot?: boolean }).is_bot,
+          bio: chat.bio,
+        }
+      } else if (ctx.from) {
+        target = {
+          id: ctx.from.id,
+          first_name: ctx.from.first_name,
+          last_name: ctx.from.last_name,
+          username: ctx.from.username,
+          is_bot: ctx.from.is_bot,
+        }
+      }
+    } catch (err) {
+      return ctx.reply(`❌ Lookup failed: ${errMsg(err)}`)
+    }
+
+    if (!target) return ctx.reply('Usage: /info [@username | id] — or reply to a message')
+
+    const name = [target.first_name, target.last_name].filter(Boolean).join(' ')
+    const lines = [
+      `👤 <b>${escapeHTML(name || 'Unknown')}</b>`,
+      `🆔 ID: <code>${target.id}</code>`,
+      target.username ? `🔗 Username: @${escapeHTML(target.username)}` : '',
+      target.is_bot ? '🤖 Bot account' : '',
+      target.bio ? `📝 Bio: ${escapeHTML(target.bio)}` : '',
+    ].filter(Boolean)
+
+    // AFK state is only known for users whose Firestore record exists.
+    const afk = await getAfk(target.id)
+    if (afk) lines.push(`💤 Currently AFK${afk.reason ? `: ${escapeHTML(afk.reason)}` : ''}`)
+
+    return ctx.reply(lines.join('\n'), { parse_mode: 'HTML' })
+  })
+
+  userCommand(bot, 'ping', { ai: false }, async (ctx) => {
+    const started = Date.now()
+    const msg = await ctx.reply('🏓 Pong!')
+    const ms = Date.now() - started
+    const uptime = formatDuration(process.uptime() * 1000)
+    await ctx.api.editMessageText(
+      ctx.chat.id,
+      msg.message_id,
+      `🏓 <b>Pong!</b>\n⏱️ Round-trip: ${ms} ms\n⏳ Instance uptime: ${uptime}`,
+      { parse_mode: 'HTML' }
+    ).catch(() => {})
   })
 }
