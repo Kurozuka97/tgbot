@@ -12,10 +12,11 @@ import { searchRepos, formatRepo } from '../github'
 import { searchWeb, formatSearchResults, fallbackPrompt } from '../search'
 import {
   chat,
-  getUserProvider, setUserProvider, getFreeModelList, getZenModelList, MISTRAL_MODELS,
+  getUserProvider, setUserProvider, getProviderModelList, isProviderConfigured, getZenModelList,
+  MODEL_PROVIDER_ENV, type ModelProvider,
   getHistory, appendExchange, clearHistory,
   getPersona, setPersona, PERSONA_LIST,
-  setPendingModelSelection, clearPendingModelSelection,
+  setPendingModelSelection, clearPendingModelSelection, getPendingModelSelection,
   generateImage,
 } from '../ai'
 import { addPendingUser } from '../firebase'
@@ -36,6 +37,14 @@ import {
 import {
   isHelpCategory, helpMenuKeyboard, helpBackKeyboard, helpMenuText, helpPageText,
 } from '../help'
+
+// Provider labels/icons for the live model pickers.
+const MODEL_PROVIDERS: Record<ModelProvider, { label: string; icon: string }> = {
+  zen: { label: 'OpenCode Zen', icon: '🧠' },
+  groq: { label: 'Groq', icon: '⚡' },
+  mistral: { label: 'Mistral', icon: '🇫🇷' },
+  openrouter: { label: 'OpenRouter', icon: '🔀' },
+}
 
 // Everything user-facing lives in lib/i18n.ts (English + Bahasa Melayu).
 function formatWhen(ts: number): string {
@@ -383,92 +392,159 @@ export function registerCommands(bot: Bot): void {
     await ctx.reply('🗑️ Conversation memory cleared.')
   })
 
+  // ─── Live AI model pickers (shared by /model and /settings) ────────────────
+  // Provider catalogs are fetched live with the configured API key on every
+  // open; buttons carry only an index into the Firestore-stored pending list
+  // (callback_data is capped at 64 bytes, model ids can be long).
+
+  async function buildModelMenu(userId: number): Promise<{ text: string; kb: InlineKeyboard }> {
+    const pref = await getUserProvider(userId)
+    const cur = pref.model
+      ? `${escapeHTML(pref.provider)} → <code>${escapeHTML(pref.model)}</code>`
+      : `<code>${escapeHTML(pref.provider)}</code>`
+    const kb = new InlineKeyboard()
+    kb.text(`${pref.provider === 'auto' ? '✅ ' : ''}🔄 Auto fallback`, 'pm:auto').row()
+    const btn = (p: ModelProvider) =>
+      kb.text(
+        `${pref.provider === p ? '✅ ' : ''}${MODEL_PROVIDERS[p].icon} ${MODEL_PROVIDERS[p].label}`,
+        `pm:list:${p}`
+      )
+    btn('zen'); btn('groq'); kb.row()
+    btn('mistral'); btn('openrouter'); kb.row()
+    return {
+      text: `🤖 <b>AI Model</b>\n\nCurrent: ${cur}\n\nTap a provider to load its live model list and pick a model.`,
+      kb,
+    }
+  }
+
+  async function buildModelList(
+    userId: number,
+    provider: ModelProvider,
+    back: string,
+  ): Promise<{ text: string; kb: InlineKeyboard }> {
+    const models = await getProviderModelList(provider)
+    await setPendingModelSelection(userId, provider, models)
+    const meta = MODEL_PROVIDERS[provider]
+    const kb = new InlineKeyboard()
+    models.forEach((m, i) => {
+      const label = m.length > 52 ? `${m.slice(0, 49)}…` : m
+      kb.text(label, `pm:pick:${provider}:${i}`).row()
+    })
+    kb.text('⬅️ Back', back)
+    const warn = isProviderConfigured(provider)
+      ? ''
+      : `\n\n⚠️ <b>${MODEL_PROVIDER_ENV[provider]}</b> is not set on the server — add it in Vercel env vars before using this provider.`
+    return {
+      text: `${meta.icon} <b>${meta.label}</b> — ${models.length} live model${models.length === 1 ? '' : 's'}\n\nTap a model to use it.${warn}`,
+      kb,
+    }
+  }
+
+  async function loadModelListInto(
+    ctx: CallbackQueryContext<Context>,
+    provider: ModelProvider,
+    back: string,
+  ): Promise<void> {
+    try {
+      const { text, kb } = await buildModelList(ctx.from.id, provider, back)
+      await ctx.answerCallbackQuery().catch(() => {})
+      await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb }).catch(() => {})
+    } catch (err) {
+      const plain = (err instanceof Error ? err.message : String(err)).slice(0, 170)
+      await ctx.answerCallbackQuery({ text: `❌ ${plain}`, show_alert: true }).catch(() => {})
+      await ctx.editMessageText(
+        `${MODEL_PROVIDERS[provider].icon} <b>${MODEL_PROVIDERS[provider].label}</b>\n\n❌ Failed to load live models: ${errMsg(err)}`,
+        { parse_mode: 'HTML', reply_markup: new InlineKeyboard().text('⬅️ Back', back) }
+      ).catch(() => {})
+    }
+  }
+
   userCommand(bot, 'model', { ai: false }, async (ctx, userId) => {
     const arg = ctx.match.trim().toLowerCase()
 
     if (!arg) {
-      const pref = await getUserProvider(userId)
-      const current = pref.model
-        ? `${escapeHTML(pref.provider)} → <code>${escapeHTML(pref.model)}</code>`
-        : `<code>${escapeHTML(pref.provider)}</code>`
+      const { text, kb } = await buildModelMenu(userId)
+      return ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb })
+    }
+
+    if (arg === 'auto') {
+      await clearPendingModelSelection(userId)
+      await setUserProvider(userId, 'auto')
       return ctx.reply(
-        `🤖 <b>AI Provider Settings</b>\n\nCurrent: ${current}\n\n<b>Options:</b>\n` +
-        `• /model auto — smart fallback (Zen → Groq → Mistral → OpenRouter)\n` +
-        `• /model zen — pick from free Zen models (MiMo, etc.)\n` +
-        `• /model groq — force Groq only\n` +
-        `• /model mistral — pick from list of models\n` +
-        `• /model openrouter — pick from list of free models`,
+        '✅ Provider set to <b>auto</b>\n🔄 Automatic fallback: Zen → Groq → Mistral → OpenRouter',
         { parse_mode: 'HTML' }
       )
     }
 
-    if (arg === 'mistral') {
-      const modelList = Object.keys(MISTRAL_MODELS)
-      // Stored in Firestore, not an in-memory Map — on serverless the reply
-      // that picks a number often lands on a different instance.
-      await setPendingModelSelection(userId, 'mistral', modelList)
-      const list = modelList.map((m, i) => `${i + 1}. <code>${m}</code>`).join('\n')
-      return ctx.reply(
-        `🇫🇷 <b>Mistral Models:</b>\n\n${list}\n\nReply with the <b>number</b> to select.\nType /model auto to cancel.`,
-        { parse_mode: 'HTML' }
-      )
-    }
-
-    if (arg === 'openrouter') {
+    if (arg === 'zen' || arg === 'groq' || arg === 'mistral' || arg === 'openrouter') {
       try {
-        const models = await getFreeModelList()
-        await setPendingModelSelection(userId, 'openrouter', models)
-        const list = models.map((m, i) => `${i + 1}. <code>${escapeHTML(m)}</code>`).join('\n')
-        return ctx.reply(
-          `🔀 <b>OpenRouter Free Models (${models.length}):</b>\n\n${list}\n\nReply with the <b>number</b> to select.\nType /model auto to cancel.`,
-          { parse_mode: 'HTML' }
-        )
+        const { text, kb } = await buildModelList(userId, arg, 'pm:menu')
+        return ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb })
       } catch (err) {
-        return ctx.reply(`❌ Failed to load model list: ${errMsg(err)}`, { parse_mode: 'HTML' })
+        return ctx.reply(`❌ Failed to load live models: ${errMsg(err)}`, { parse_mode: 'HTML' })
       }
     }
 
-    if (arg === 'zen') {
-      try {
-        const models = await getZenModelList()
-        const kb = new InlineKeyboard()
-        for (const m of models) kb.text(m, `zen:${m}`).row()
-        return ctx.reply(
-          `🧠 <b>OpenCode Zen — free models (${models.length}):</b>\n\nTap to select.\nType /model auto to cancel.`,
-          { parse_mode: 'HTML', reply_markup: kb }
-        )
-      } catch (err) {
-        return ctx.reply(`❌ Failed to load model list: ${errMsg(err)}`, { parse_mode: 'HTML' })
-      }
-    }
-
-    const valid = ['auto', 'groq']
-    if (!valid.includes(arg)) return ctx.reply('❌ Invalid option. Choose: auto, groq, zen, mistral, openrouter')
-
-    await clearPendingModelSelection(userId)
-    await setUserProvider(userId, arg)
-    const labels: Record<string, string> = {
-      auto: '🔄 Auto fallback (recommended)',
-      groq: '⚡ Groq (fastest)',
-    }
-    await ctx.reply(`✅ Provider set to <b>${escapeHTML(arg)}</b>\n${labels[arg]}`, { parse_mode: 'HTML' })
+    return ctx.reply('❌ Invalid option. Choose: auto, zen, groq, mistral, openrouter')
   })
 
-  // Zen model picker (inline buttons). Gated like userCommand: banned /
-  // unapproved users can't write prefs, and the model must be in the live list.
+  bot.callbackQuery('pm:menu', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const { text, kb } = await buildModelMenu(ctx.from.id)
+    await ctx.answerCallbackQuery().catch(() => {})
+    await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb }).catch(() => {})
+  })
+
+  bot.callbackQuery('pm:auto', async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    await clearPendingModelSelection(ctx.from.id)
+    await setUserProvider(ctx.from.id, 'auto')
+    await ctx.answerCallbackQuery({ text: '✅ Saved' }).catch(() => {})
+    await ctx.editMessageText(
+      '✅ Provider set to <b>auto</b>\n🔄 Automatic fallback: Zen → Groq → Mistral → OpenRouter',
+      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().text('🔄 Change model', 'pm:menu') }
+    ).catch(() => {})
+  })
+
+  bot.callbackQuery(/^pm:list:(zen|groq|mistral|openrouter)$/, async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    await loadModelListInto(ctx, ctx.match[1] as ModelProvider, 'pm:menu')
+  })
+
+  bot.callbackQuery(/^pm:pick:(zen|groq|mistral|openrouter):(\d+)$/, async (ctx) => {
+    if (!(await settingsGate(ctx))) return
+    const provider = ctx.match[1] as ModelProvider
+    const idx = Number(ctx.match[2])
+    const pending = await getPendingModelSelection(ctx.from.id)
+    const model = pending && pending.provider === provider ? pending.models?.[idx] : undefined
+    if (!pending || pending.provider !== provider || typeof model !== 'string') {
+      await ctx.answerCallbackQuery({ text: '⌛ List expired — reopen /model.', show_alert: true }).catch(() => {})
+      return
+    }
+    const meta = MODEL_PROVIDERS[provider] ?? { icon: '🤖', label: String(provider) }
+    await clearPendingModelSelection(ctx.from.id)
+    await setUserProvider(ctx.from.id, provider, model)
+    await ctx.answerCallbackQuery({ text: '✅ Selected' }).catch(() => {})
+    await ctx.editMessageText(
+      `✅ Provider set to <b>${escapeHTML(String(provider))}</b>\n\n${meta.icon} <code>${escapeHTML(model)}</code>\n\nAll messages will use this model now.`,
+      { parse_mode: 'HTML', reply_markup: new InlineKeyboard().text('🔄 Change model', 'pm:menu') }
+    ).catch(() => {})
+  })
+
+  // Legacy zen:<model> buttons from older /model zen messages.
   bot.callbackQuery(/^zen:(.+)$/, async (ctx) => {
     const userId = ctx.from?.id ?? 0
     const model = ctx.match[1]
     if (!isAdmin(userId) && await checkAccess(userId) !== 'ok') {
-      return ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true })
+      return ctx.answerCallbackQuery({ text: '🚫 No access.', show_alert: true }).catch(() => {})
     }
     const models = await getZenModelList()
     if (!models.includes(model)) {
-      return ctx.answerCallbackQuery({ text: '❌ Model no longer available.', show_alert: true })
+      return ctx.answerCallbackQuery({ text: '❌ Model no longer available.', show_alert: true }).catch(() => {})
     }
     await clearPendingModelSelection(userId)
     await setUserProvider(userId, 'zen', model)
-    await ctx.answerCallbackQuery({ text: '✅ Selected' })
+    await ctx.answerCallbackQuery({ text: '✅ Selected' }).catch(() => {})
     await ctx.editMessageText(
       `✅ Provider set to <b>zen</b> → <code>${escapeHTML(model)}</code>`,
       { parse_mode: 'HTML' }
@@ -1021,15 +1097,15 @@ export function registerCommands(bot: Bot): void {
     const kb = new InlineKeyboard()
       .text('🔄 auto (recommended)', 'st:m:auto')
       .row()
-      .text('🧠 zen (free)', 'st:m:zen')
-      .text('⚡ groq', 'st:m:groq')
+      .text('🧠 zen…', 'st:m:zen')
+      .text('⚡ groq…', 'st:m:groq')
       .row()
       .text('🇫🇷 mistral…', 'st:m:mistral')
       .text('🔀 openrouter…', 'st:m:openrouter')
       .row()
       .text('⬅️ Back', 'st:main')
     await ctx.answerCallbackQuery().catch(() => {})
-    await ctx.editMessageText('🤖 <b>AI Model</b>\n\nPick a provider:', {
+    await ctx.editMessageText('🤖 <b>AI Model</b>\n\nPick a provider — its live model list opens next:', {
       parse_mode: 'HTML',
       reply_markup: kb,
     }).catch(() => {})
@@ -1046,55 +1122,14 @@ export function registerCommands(bot: Bot): void {
     }).catch(() => {})
   }
 
-  bot.callbackQuery(/^st:m:(auto|groq)$/, async (ctx) => {
+  bot.callbackQuery('st:m:auto', async (ctx) => {
     if (!(await settingsGate(ctx))) return
-    const provider = ctx.match[1]
-    await setModelFromPanel(ctx, provider, provider)
+    await setModelFromPanel(ctx, 'auto', 'auto')
   })
 
-  bot.callbackQuery('st:m:zen', async (ctx) => {
+  bot.callbackQuery(/^st:m:(zen|groq|mistral|openrouter)$/, async (ctx) => {
     if (!(await settingsGate(ctx))) return
-    try {
-      const models = await getZenModelList()
-      const kb = new InlineKeyboard()
-      for (const m of models) kb.text(m, `zen:${m}`).row()
-      kb.text('⬅️ Back', 'st:model')
-      await ctx.answerCallbackQuery().catch(() => {})
-      await ctx.editMessageText(
-        `🧠 <b>OpenCode Zen — free models (${models.length})</b>\n\nTap to select.`,
-        { parse_mode: 'HTML', reply_markup: kb }
-      ).catch(() => {})
-    } catch {
-      await ctx.answerCallbackQuery({ text: '❌ Failed to load model list.', show_alert: true }).catch(() => {})
-    }
-  })
-
-  bot.callbackQuery('st:m:mistral', async (ctx) => {
-    if (!(await settingsGate(ctx))) return
-    const modelList = Object.keys(MISTRAL_MODELS)
-    await setPendingModelSelection(ctx.from.id, 'mistral', modelList)
-    const list = modelList.map((m, i) => `${i + 1}. <code>${m}</code>`).join('\n')
-    await ctx.answerCallbackQuery().catch(() => {})
-    await ctx.editMessageText(
-      `🇫🇷 <b>Mistral Models:</b>\n\n${list}\n\nReply with the <b>number</b> to select.`,
-      { parse_mode: 'HTML' }
-    ).catch(() => {})
-  })
-
-  bot.callbackQuery('st:m:openrouter', async (ctx) => {
-    if (!(await settingsGate(ctx))) return
-    try {
-      const models = await getFreeModelList()
-      await setPendingModelSelection(ctx.from.id, 'openrouter', models)
-      const list = models.map((m, i) => `${i + 1}. <code>${escapeHTML(m)}</code>`).join('\n')
-      await ctx.answerCallbackQuery().catch(() => {})
-      await ctx.editMessageText(
-        `🔀 <b>OpenRouter Free Models (${models.length})</b>\n\n${list}\n\nReply with the <b>number</b> to select.`,
-        { parse_mode: 'HTML' }
-      ).catch(() => {})
-    } catch {
-      await ctx.answerCallbackQuery({ text: '❌ Failed to load model list.', show_alert: true }).catch(() => {})
-    }
+    await loadModelListInto(ctx, ctx.match[1] as ModelProvider, 'st:model')
   })
 
   bot.callbackQuery('st:quota', async (ctx) => {

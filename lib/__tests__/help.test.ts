@@ -126,7 +126,7 @@ describe('help texts', () => {
       'antilink', 'antiforward', 'cleanservice', 'moderation',
       'welcome', 'setwelcome', 'id', 'info', 'ping',
       'admin', 'users', 'allow', 'revoke', 'ban', 'unban', 'logs', 'broadcast',
-      'stats', 'maintenance',
+      'stats', 'maintenance', 'aistatus',
     ]
     for (const cmd of commands) expect(all).toContain(`/${cmd}`)
   })

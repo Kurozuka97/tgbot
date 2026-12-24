@@ -139,35 +139,160 @@ export function getSystemPrompt(persona: string): string {
   return PERSONAS[persona] ?? PERSONAS.default
 }
 
+// Telegram messages cap at 4096 chars — listing 100+ models blows that and the
+// send fails. Keep the selectable list short.
+export const MAX_SELECTABLE_MODELS = 30
+
+// ─── Shared model-list helpers ───────────────────────────────────────────────
+// Model names change all the time (models get retired/renamed), so nothing is
+// hardcoded as the truth anymore: every provider's model list is fetched LIVE
+// with its API key (cached 1h per warm instance) and users tap a live model
+// in /model or /settings. Static lists below are ONLY offline fallbacks used
+// when the provider's catalog endpoint can't be reached.
+
+const MODEL_CACHE_TTL_MS = 3600000
+const MAX_ATTEMPTS_PER_PROVIDER = 3
+
+// Reads a short, single-line error out of a provider response body.
+function bodyError(body: string): string {
+  if (!body) return ''
+  try {
+    const json = JSON.parse(body)
+    const msg = json?.error?.message ?? json?.message ?? json?.error ?? json?.detail
+    if (typeof msg === 'string') return msg.replace(/\s+/g, ' ').slice(0, 140)
+  } catch {}
+  return body.replace(/\s+/g, ' ').slice(0, 140)
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Ordered models to try: the preferred pick first, then the live list (deduped, capped). */
+export function buildModelCandidates(
+  live: string[],
+  preferred?: string,
+  limit = MAX_ATTEMPTS_PER_PROVIDER,
+): string[] {
+  const out: string[] = []
+  const push = (m?: string) => {
+    if (m && !out.includes(m)) out.push(m)
+  }
+  push(preferred)
+  for (const m of live) push(m)
+  return out.slice(0, limit)
+}
+
 // ─── Groq ────────────────────────────────────────────────────────────────────
-async function groqChat(messages: Message[]): Promise<string> {
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.GROQ_API_KEY}`
-    },
-    body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages,
-      max_tokens: 1024
-    }),
-    signal: providerSignal()
+const GROQ_API_BASE = 'https://api.groq.com/openai/v1'
+const GROQ_FALLBACK_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+]
+const GROQ_DEFAULT_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct'
+const NON_CHAT_MODEL = /whisper|tts|guard|embed|rerank|moderation|transcribe|playai/i
+
+let groqModels: string[] = []
+let groqFetched = 0
+let mistralModels: string[] = []
+let mistralFetched = 0
+
+export function pickGroqChatModels(data: any): string[] {
+  const list: any[] = Array.isArray(data?.data) ? data.data : []
+  const ids = list
+    .map((m: any) => m?.id)
+    .filter((id: unknown): id is string =>
+      typeof id === 'string' && id.length > 0 && id.length <= 60 && !NON_CHAT_MODEL.test(id),
+    )
+  // Known-good chat models first (stable), then whatever else the API returns.
+  const rank = (id: string) => {
+    const i = GROQ_FALLBACK_MODELS.indexOf(id)
+    return i === -1 ? GROQ_FALLBACK_MODELS.length : i
+  }
+  return [...new Set(ids)].sort((a, b) => rank(a) - rank(b))
+}
+
+export async function getGroqModelList(): Promise<string[]> {
+  const now = Date.now()
+  if (groqModels.length > 0 && now - groqFetched < MODEL_CACHE_TTL_MS) return groqModels
+  const key = process.env.GROQ_API_KEY
+  if (!key) throw new Error('GROQ_API_KEY is not configured.')
+  const res = await fetch(`${GROQ_API_BASE}/models`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: providerSignal(),
   })
-  if (!res.ok) throw new Error(`Groq: ${res.status}`)
-  const data = await res.json()
-  return data.choices[0].message.content
+  if (!res.ok) throw new Error(`Groq models: HTTP ${res.status}`)
+  const ids = pickGroqChatModels(await res.json())
+  if (ids.length === 0) throw new Error('Groq returned no chat models.')
+  groqModels = ids.slice(0, MAX_SELECTABLE_MODELS)
+  groqFetched = now
+  return groqModels
+}
+
+export function pickGroqVisionModel(models: string[], preferred?: string): string {
+  const isVision = (m: string) => /llama-4|maverick|scout|vision/i.test(m)
+  if (preferred && isVision(preferred)) return preferred
+  return models.find(isVision) ?? preferred ?? models[0] ?? GROQ_DEFAULT_VISION_MODEL
+}
+
+async function groqChat(messages: Message[], specificModel?: string): Promise<string> {
+  const key = process.env.GROQ_API_KEY
+  if (!key) throw new Error('Groq: GROQ_API_KEY not set')
+  let live: string[]
+  try {
+    live = await getGroqModelList()
+  } catch {
+    live = GROQ_FALLBACK_MODELS
+  }
+  const candidates = buildModelCandidates(live, specificModel)
+  let lastErr: unknown = new Error('Groq: no models available')
+  for (const model of candidates) {
+    const res = await fetch(`${GROQ_API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`,
+      },
+      body: JSON.stringify({ model, messages, max_tokens: 1024 }),
+      signal: providerSignal(),
+    })
+    if (!res.ok) {
+      const detail = bodyError(await res.text().catch(() => ''))
+      lastErr = new Error(`Groq (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
+      // Invalid key / forbidden won't be fixed by trying another model.
+      if (res.status === 401 || res.status === 403) break
+      continue
+    }
+    const data = await res.json()
+    const text = data.choices?.[0]?.message?.content
+    if (!text || !String(text).trim()) {
+      lastErr = new Error(`Groq (${model}): empty response`)
+      continue
+    }
+    return text
+  }
+  throw lastErr
 }
 
 async function groqVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string, history: Message[] = []): Promise<string> {
-  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+  const key = process.env.GROQ_API_KEY
+  if (!key) throw new Error('Groq Vision: GROQ_API_KEY not set')
+  let live: string[]
+  try {
+    live = await getGroqModelList()
+  } catch {
+    live = GROQ_FALLBACK_MODELS
+  }
+  const res = await fetch(`${GROQ_API_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.GROQ_API_KEY}`
+      'Authorization': `Bearer ${key}`
     },
     body: JSON.stringify({
-      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+      model: pickGroqVisionModel(live),
       messages: [
         { role: 'system', content: systemPrompt },
         ...history,
@@ -189,30 +314,140 @@ async function groqVision(prompt: string, imageData: string, mimeType: string, s
 }
 
 // ─── Mistral ──────────────────────────────────────────────────────────────────
-async function mistralChat(messages: Message[], model = 'mistral-small-latest'): Promise<string> {
-  const res = await fetch('https://api.mistral.ai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`
-    },
-    body: JSON.stringify({ model, messages, max_tokens: 1024 }),
-    signal: providerSignal()
+const MISTRAL_API_BASE = 'https://api.mistral.ai/v1'
+const MISTRAL_FALLBACK_MODELS = [
+  'mistral-small-latest',
+  'mistral-medium-latest',
+  'mistral-large-latest',
+  'codestral-latest',
+  'devstral-latest',
+  'pixtral-large-latest',
+  'magistral-small-latest',
+  'magistral-medium-latest',
+]
+const MISTRAL_NON_CHAT = /embed|moderation|ocr|audio|transcribe|tts|classifier|guard|rerank/i
+const MISTRAL_PREFERRED_ORDER = [
+  'mistral-small-latest',
+  'mistral-medium-latest',
+  'mistral-large-latest',
+  'ministral-8b-latest',
+  'ministral-3b-latest',
+  'magistral-small-latest',
+  'magistral-medium-latest',
+  'codestral-latest',
+  'devstral-latest',
+  'devstral-small-latest',
+  'pixtral-large-latest',
+]
+// Old /model mistral stored short keys ('mistral-small', 'codestral'…).
+const LEGACY_MISTRAL_MODELS: Record<string, string> = {
+  'mistral-small': 'mistral-small-latest',
+  'mistral-large': 'mistral-large-latest',
+  'mistral-medium': 'mistral-medium-latest',
+  'codestral': 'codestral-latest',
+  'devstral': 'devstral-latest',
+  'pixtral': 'pixtral-large-latest',
+  'magistral-small': 'magistral-small-latest',
+  'magistral-medium': 'magistral-medium-latest',
+}
+
+export function pickMistralChatModels(data: any): string[] {
+  const list: any[] = Array.isArray(data?.data) ? data.data : []
+  // Prefer completion-chat models when the API exposes capabilities.
+  const chat = list.filter((m: any) => m?.capabilities?.completion_chat !== false)
+  // Prefer the `-latest` aliases (the API also returns dated snapshots).
+  const latest = chat.filter((m: any) => typeof m?.id === 'string' && m.id.endsWith('-latest'))
+  const ids: string[] = (latest.length > 0 ? latest : chat)
+    .map((m: any) => m?.id)
+    .filter((id: unknown): id is string =>
+      typeof id === 'string' && id.length > 0 && id.length <= 60 && !MISTRAL_NON_CHAT.test(id),
+    )
+  const rank = (id: string) => {
+    const i = MISTRAL_PREFERRED_ORDER.indexOf(id)
+    return i === -1 ? MISTRAL_PREFERRED_ORDER.length : i
+  }
+  return [...new Set(ids)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+}
+
+export async function getMistralModelList(): Promise<string[]> {
+  const now = Date.now()
+  if (mistralModels.length > 0 && now - mistralFetched < MODEL_CACHE_TTL_MS) return mistralModels
+  const key = process.env.MISTRAL_API_KEY
+  if (!key) throw new Error('MISTRAL_API_KEY is not configured.')
+  const res = await fetch(`${MISTRAL_API_BASE}/models`, {
+    headers: { Authorization: `Bearer ${key}` },
+    signal: providerSignal(),
   })
-  if (!res.ok) throw new Error(`Mistral: ${res.status}`)
-  const data = await res.json()
-  return data.choices[0].message.content
+  if (!res.ok) throw new Error(`Mistral models: HTTP ${res.status}`)
+  const ids = pickMistralChatModels(await res.json())
+  if (ids.length === 0) throw new Error('Mistral returned no chat models.')
+  mistralModels = ids.slice(0, MAX_SELECTABLE_MODELS)
+  mistralFetched = now
+  return mistralModels
+}
+
+async function mistralChat(messages: Message[], specificModel?: string): Promise<string> {
+  const key = process.env.MISTRAL_API_KEY
+  if (!key) throw new Error('Mistral: MISTRAL_API_KEY not set')
+  let live: string[]
+  try {
+    live = await getMistralModelList()
+  } catch {
+    live = MISTRAL_FALLBACK_MODELS
+  }
+  const preferred = specificModel ? (LEGACY_MISTRAL_MODELS[specificModel] ?? specificModel) : undefined
+  const candidates = buildModelCandidates(live, preferred)
+  let lastErr: unknown = new Error('Mistral: no models available')
+  for (const model of candidates) {
+    const res = await fetch(`${MISTRAL_API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`
+      },
+      body: JSON.stringify({ model, messages, max_tokens: 1024 }),
+      signal: providerSignal()
+    })
+    if (!res.ok) {
+      const detail = bodyError(await res.text().catch(() => ''))
+      lastErr = new Error(`Mistral (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
+      if (res.status === 401 || res.status === 403) break
+      continue
+    }
+    const data = await res.json()
+    const text = data.choices?.[0]?.message?.content
+    if (!text || !String(text).trim()) {
+      lastErr = new Error(`Mistral (${model}): empty response`)
+      continue
+    }
+    return text
+  }
+  throw lastErr
+}
+
+export function pickMistralVisionModel(models: string[], preferred?: string): string {
+  const isVision = (m: string) => /pixtral|vision/i.test(m)
+  if (preferred && isVision(preferred)) return preferred
+  return models.find(isVision) ?? preferred ?? models[0] ?? 'pixtral-large-latest'
 }
 
 async function mistralVision(prompt: string, imageData: string, mimeType: string, systemPrompt: string, history: Message[] = []): Promise<string> {
-  const res = await fetch('https://api.mistral.ai/v1/chat/completions', {
+  const key = process.env.MISTRAL_API_KEY
+  if (!key) throw new Error('Mistral Vision: MISTRAL_API_KEY not set')
+  let live: string[]
+  try {
+    live = await getMistralModelList()
+  } catch {
+    live = MISTRAL_FALLBACK_MODELS
+  }
+  const res = await fetch(`${MISTRAL_API_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.MISTRAL_API_KEY}`
+      'Authorization': `Bearer ${key}`
     },
     body: JSON.stringify({
-      model: 'pixtral-large-latest',
+      model: pickMistralVisionModel(live),
       messages: [
         { role: 'system', content: systemPrompt },
         ...history,
@@ -233,42 +468,45 @@ async function mistralVision(prompt: string, imageData: string, mimeType: string
   return data.choices[0].message.content
 }
 
-export const MISTRAL_MODELS: Record<string, string> = {
-  'mistral-small': 'mistral-small-latest',
-  'mistral-large': 'mistral-large-latest',
-  'mistral-medium': 'mistral-medium-latest',
-  'codestral': 'codestral-latest',
-  'devstral': 'devstral-latest',
-  'pixtral': 'pixtral-large-latest',
-  'magistral-small': 'magistral-small-latest',
-  'magistral-medium': 'magistral-medium-latest',
-}
-
-// ─── OpenCode Zen (MiMo free, OpenAI-compatible) ─────────────────────────────
-// Key: OPENCODE_ZEN_API_KEY. Model override: ZEN_MODEL (default mimo-v2.5-free).
-const ZEN_DEFAULT_MODEL = 'mimo-v2.5-free'
-const ZEN_FALLBACK_MODELS = ['mimo-v2.5-free', 'deepseek-v4-flash-free', 'nemotron-3-ultra-free', 'big-pickle']
+// ─── OpenCode Zen (free models, OpenAI-compatible) ──────────────────────────
+// Key: OPENCODE_ZEN_API_KEY. The live catalog is the source of truth; the
+// static list is only an offline fallback when the endpoint is unreachable.
+const ZEN_API_BASE = 'https://opencode.ai/zen/v1'
+const ZEN_FALLBACK_MODELS = [
+  'mimo-v2.6-flash-free',
+  'deepseek-v4.1-flash-free',
+  'nemotron-3.5-super-vl-free',
+  'big-pickle',
+  'nemotron-3.5-lightning-free',
+  'muse-ember-1.1-free',
+  'flint-v1.1-free',
+]
 let zenModels: string[] = []
 let zenFetched = 0
 
-// Free Zen models, fetched live (cached 1h). MiMo sorted first. Falls back to a
-// static list if the endpoint is unreachable.
+export function pickZenModels(data: any): string[] {
+  const list: any[] = Array.isArray(data?.data) ? data.data : []
+  return list
+    .map((m: any) => m?.id)
+    .filter((id: unknown): id is string =>
+      typeof id === 'string' && id.length > 0 && id.length <= 50 && (id.endsWith('-free') || id === 'big-pickle'),
+    )
+    .sort((a: string, b: string) => Number(b.includes('mimo')) - Number(a.includes('mimo')))
+}
+
+// Free Zen models, fetched live (cached 1h). MiMo sorted first. Falls back to
+// a static list if the endpoint is unreachable.
 export async function getZenModelList(): Promise<string[]> {
   const now = Date.now()
-  if (zenModels.length > 0 && now - zenFetched < 3600000) return zenModels
+  if (zenModels.length > 0 && now - zenFetched < MODEL_CACHE_TTL_MS) return zenModels
   try {
     const key = process.env.OPENCODE_ZEN_API_KEY
-    const res = await fetch('https://opencode.ai/zen/v1/models', {
-      headers: key ? { 'Authorization': `Bearer ${key}` } : {},
+    const res = await fetch(`${ZEN_API_BASE}/models`, {
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
       signal: providerSignal()
     })
     if (!res.ok) throw new Error(`Zen models: ${res.status}`)
-    const data = await res.json()
-    const ids: string[] = (data.data ?? [])
-      .map((m: any) => m?.id)
-      .filter((id: unknown): id is string =>
-        typeof id === 'string' && id.length <= 50 && (id.endsWith('-free') || id === 'big-pickle'))
-      .sort((a: string, b: string) => Number(b.includes('mimo')) - Number(a.includes('mimo')))
+    const ids = pickZenModels(await res.json())
     if (ids.length > 0) {
       zenModels = ids.slice(0, MAX_SELECTABLE_MODELS)
       zenFetched = now
@@ -280,30 +518,43 @@ export async function getZenModelList(): Promise<string[]> {
 
 // MiMo is a reasoning model, so max_tokens is higher than the other providers —
 // reasoning tokens can eat a small budget and leave `content` empty.
+// Retired models (HTTP 400/404) automatically roll over to the next live one.
 async function zenChat(messages: Message[], specificModel?: string): Promise<string> {
   const key = process.env.OPENCODE_ZEN_API_KEY
   if (!key) throw new Error('Zen: OPENCODE_ZEN_API_KEY not set')
-  const res = await fetch('https://opencode.ai/zen/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${key}`
-    },
-    body: JSON.stringify({
-      model: specificModel || process.env.ZEN_MODEL || ZEN_DEFAULT_MODEL,
-      messages,
-      max_tokens: 2048
-    }),
-    signal: providerSignal()
-  })
-  if (!res.ok) throw new Error(`Zen: ${res.status}`)
-  const data = await res.json()
-  const text = data.choices?.[0]?.message?.content
-  if (!text || !String(text).trim()) throw new Error('Zen: empty response')
-  return text
+  const live = await getZenModelList()
+  const preferred = specificModel || process.env.ZEN_MODEL || undefined
+  const candidates = buildModelCandidates(live, preferred)
+  let lastErr: unknown = new Error('Zen: no models available')
+  for (const model of candidates) {
+    const res = await fetch(`${ZEN_API_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`
+      },
+      body: JSON.stringify({ model, messages, max_tokens: 2048 }),
+      signal: providerSignal()
+    })
+    if (!res.ok) {
+      const detail = bodyError(await res.text().catch(() => ''))
+      lastErr = new Error(`Zen (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
+      // 429 is the gateway-wide free-usage limit — another model won't help.
+      if (res.status === 429 || res.status === 401) break
+      continue
+    }
+    const data = await res.json()
+    const text = data.choices?.[0]?.message?.content
+    if (!text || !String(text).trim()) {
+      lastErr = new Error(`Zen (${model}): empty response`)
+      continue
+    }
+    return text
+  }
+  throw lastErr
 }
 
-// ─── OpenRouter (auto-fetch & rotate all free models) ────────────────────────
+// ─── OpenRouter (auto-fetch & rotate all free chat models) ───────────────────
 // NOTE: these are per-instance module caches. On serverless each instance has
 // its own rotation index — that's fine, it only exists to spread requests
 // across models, not to hold user state.
@@ -311,57 +562,90 @@ let freeModels: string[] = []
 let modelIndex = 0
 let lastFetched = 0
 
-// Telegram messages cap at 4096 chars — listing 100+ models blows that and the
-// send fails. Keep the selectable list short.
-export const MAX_SELECTABLE_MODELS = 30
+export function pickFreeChatModels(data: any): string[] {
+  const list: any[] = Array.isArray(data?.data) ? data.data : []
+  return list
+    .filter((m: any) => {
+      if (!m || typeof m.id !== 'string' || m.id.length > 64) return false
+      const promptFree = parseFloat(m.pricing?.prompt ?? '1') === 0
+      const completionFree = parseFloat(m.pricing?.completion ?? '1') === 0
+      if (!promptFree || !completionFree) return false
+      // Skip free image/audio models (lyria etc.) — only text-output chat models.
+      const arch = m.architecture
+      if (arch) {
+        if (Array.isArray(arch.output_modalities) && !arch.output_modalities.includes('text')) return false
+        if (typeof arch.modality === 'string' && !arch.modality.includes('->text')) return false
+      }
+      return true
+    })
+    .map((m: any) => m.id as string)
+}
 
 async function fetchFreeModels(): Promise<string[]> {
   const now = Date.now()
-  if (freeModels.length > 0 && now - lastFetched < 3600000) return freeModels
-
+  if (freeModels.length > 0 && now - lastFetched < MODEL_CACHE_TTL_MS) return freeModels
+  const key = process.env.OPENROUTER_API_KEY
+  if (!key) throw new Error('OPENROUTER_API_KEY is not configured.')
   const res = await fetch('https://openrouter.ai/api/v1/models', {
-    headers: { 'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}` },
+    headers: { 'Authorization': `Bearer ${key}` },
     signal: providerSignal()
   })
   if (!res.ok) throw new Error(`OpenRouter models fetch: ${res.status}`)
-  const data = await res.json()
-
-  freeModels = data.data
-    .filter((m: any) =>
-      parseFloat(m.pricing?.prompt ?? '1') === 0 &&
-      parseFloat(m.pricing?.completion ?? '1') === 0
-    )
-    .map((m: any) => m.id)
-
+  const ids = pickFreeChatModels(await res.json())
+  freeModels = ids
   lastFetched = now
   return freeModels
 }
 
-async function openrouterChat(messages: Message[], specificModel?: string): Promise<string> {
-  let model: string
-  if (specificModel) {
-    model = specificModel
-  } else {
-    const models = await fetchFreeModels()
-    if (models.length === 0) throw new Error('No free models available')
-    model = models[modelIndex % models.length]
-    modelIndex++
-  }
+function rotateFreeModels(count: number): string[] {
+  if (freeModels.length === 0) return []
+  const out: string[] = []
+  const n = Math.min(count, freeModels.length)
+  for (let i = 0; i < n; i++) out.push(freeModels[(modelIndex + i) % freeModels.length])
+  modelIndex++
+  return out
+}
 
-  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      'HTTP-Referer': 'https://kurotgbot.vercel.app',
-      'X-Title': 'KuroTGBot'
-    },
-    body: JSON.stringify({ model, messages, max_tokens: 1024 }),
-    signal: providerSignal()
-  })
-  if (!res.ok) throw new Error(`OpenRouter: ${res.status}`)
-  const data = await res.json()
-  return data.choices[0].message.content
+async function openrouterChat(messages: Message[], specificModel?: string): Promise<string> {
+  const key = process.env.OPENROUTER_API_KEY
+  if (!key) throw new Error('OpenRouter: OPENROUTER_API_KEY not set')
+  let candidates: string[]
+  if (specificModel) {
+    candidates = [specificModel]
+  } else {
+    await fetchFreeModels()
+    candidates = rotateFreeModels(MAX_ATTEMPTS_PER_PROVIDER)
+    if (candidates.length === 0) throw new Error('OpenRouter: no free chat models available')
+  }
+  let lastErr: unknown = new Error('OpenRouter: no free chat models available')
+  for (const model of candidates) {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${key}`,
+        'HTTP-Referer': 'https://kurotgbot.vercel.app',
+        'X-Title': 'KuroTGBot'
+      },
+      body: JSON.stringify({ model, messages, max_tokens: 1024 }),
+      signal: providerSignal()
+    })
+    if (!res.ok) {
+      const detail = bodyError(await res.text().catch(() => ''))
+      lastErr = new Error(`OpenRouter (${model}): HTTP ${res.status}${detail ? ` — ${detail}` : ''}`)
+      // 401/402 = key/credit problem, not model-specific.
+      if (res.status === 401 || res.status === 402) break
+      continue
+    }
+    const data = await res.json()
+    const text = data.choices?.[0]?.message?.content
+    if (!text || !String(text).trim()) {
+      lastErr = new Error(`OpenRouter (${model}): empty response`)
+      continue
+    }
+    return text
+  }
+  throw lastErr
 }
 
 // ─── Image generation ────────────────────────────────────────────────────────
@@ -499,13 +783,43 @@ export async function getFreeModelList(): Promise<string[]> {
   return models.slice(0, MAX_SELECTABLE_MODELS)
 }
 
+export type ModelProvider = 'zen' | 'groq' | 'mistral' | 'openrouter'
+
+export const MODEL_PROVIDER_ORDER: ModelProvider[] = ['zen', 'groq', 'mistral', 'openrouter']
+
+export const MODEL_PROVIDER_ENV: Record<ModelProvider, string> = {
+  zen: 'OPENCODE_ZEN_API_KEY',
+  groq: 'GROQ_API_KEY',
+  mistral: 'MISTRAL_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+}
+
+export function isProviderConfigured(provider: string): boolean {
+  switch (provider) {
+    case 'zen': return !!process.env.OPENCODE_ZEN_API_KEY
+    case 'groq': return !!process.env.GROQ_API_KEY
+    case 'mistral': return !!process.env.MISTRAL_API_KEY
+    case 'openrouter': return !!process.env.OPENROUTER_API_KEY
+    default: return false
+  }
+}
+
+/** Live model catalog for a provider (already filtered to usable chat models). */
+export async function getProviderModelList(provider: ModelProvider): Promise<string[]> {
+  switch (provider) {
+    case 'zen': return getZenModelList()
+    case 'groq': return getGroqModelList()
+    case 'mistral': return getMistralModelList()
+    case 'openrouter': return getFreeModelList()
+  }
+}
+
 // ─── Pending model selection (Firestore, not memory) ─────────────────────────
-// These used to live in in-memory Maps, which on Vercel serverless meant the
-// "reply with a number" prompt and the reply frequently landed on different
-// instances — so the selection silently vanished. Storing it on the prefs doc
-// makes it work across cold starts and instances.
+// The inline pickers list up to 30 live models; callback_data is capped at 64
+// bytes so a button carries only the INDEX. The actual model list lives on the
+// prefs doc (Indexes stay valid across serverless instances / cold starts).
 export interface PendingModelSelection {
-  provider: 'mistral' | 'openrouter'
+  provider: ModelProvider
   models: string[]
   expiresAt: number
 }
@@ -514,7 +828,7 @@ const PENDING_SELECTION_TTL_MS = 10 * 60 * 1000
 
 export async function setPendingModelSelection(
   userId: number,
-  provider: 'mistral' | 'openrouter',
+  provider: ModelProvider,
   models: string[],
 ): Promise<void> {
   if (!db) return
@@ -563,17 +877,58 @@ interface StreamConfig {
   maxTokens: number
 }
 
-// Returns null when the provider has no key configured — callers skip those
-// instead of burning a timeout on a guaranteed 401.
-async function streamConfig(provider: string, specificModel?: string): Promise<StreamConfig | null> {
+// Ordered models to try for a provider (live-fetched catalog, the user's pick
+// first). Returns [] when the provider has no API key configured.
+async function providerModelsToTry(provider: string, specificModel?: string): Promise<string[]> {
+  if (!isProviderConfigured(provider)) return []
+  switch (provider) {
+    case 'zen': {
+      const preferred = specificModel || process.env.ZEN_MODEL || undefined
+      return buildModelCandidates(await getZenModelList(), preferred)
+    }
+    case 'groq': {
+      let live: string[]
+      try {
+        live = await getGroqModelList()
+      } catch {
+        live = GROQ_FALLBACK_MODELS
+      }
+      return buildModelCandidates(live, specificModel)
+    }
+    case 'mistral': {
+      const preferred = specificModel ? (LEGACY_MISTRAL_MODELS[specificModel] ?? specificModel) : undefined
+      let live: string[]
+      try {
+        live = await getMistralModelList()
+      } catch {
+        live = MISTRAL_FALLBACK_MODELS
+      }
+      return buildModelCandidates(live, preferred)
+    }
+    case 'openrouter': {
+      if (specificModel) return [specificModel]
+      try {
+        await fetchFreeModels()
+      } catch {
+        return []
+      }
+      return rotateFreeModels(MAX_ATTEMPTS_PER_PROVIDER)
+    }
+    default:
+      return []
+  }
+}
+
+// Model is already resolved (live list / user pick) by providerModelsToTry.
+function streamConfig(provider: string, model: string): StreamConfig | null {
   switch (provider) {
     case 'zen': {
       const key = process.env.OPENCODE_ZEN_API_KEY
       if (!key) return null
       return {
-        url: 'https://opencode.ai/zen/v1/chat/completions',
+        url: `${ZEN_API_BASE}/chat/completions`,
         headers: { Authorization: `Bearer ${key}` },
-        model: specificModel || process.env.ZEN_MODEL || ZEN_DEFAULT_MODEL,
+        model,
         maxTokens: 2048,
       }
     }
@@ -581,9 +936,9 @@ async function streamConfig(provider: string, specificModel?: string): Promise<S
       const key = process.env.GROQ_API_KEY
       if (!key) return null
       return {
-        url: 'https://api.groq.com/openai/v1/chat/completions',
+        url: `${GROQ_API_BASE}/chat/completions`,
         headers: { Authorization: `Bearer ${key}` },
-        model: 'llama-3.3-70b-versatile',
+        model,
         maxTokens: 1024,
       }
     }
@@ -591,26 +946,15 @@ async function streamConfig(provider: string, specificModel?: string): Promise<S
       const key = process.env.MISTRAL_API_KEY
       if (!key) return null
       return {
-        url: 'https://api.mistral.ai/v1/chat/completions',
+        url: `${MISTRAL_API_BASE}/chat/completions`,
         headers: { Authorization: `Bearer ${key}` },
-        model: specificModel ? MISTRAL_MODELS[specificModel] ?? specificModel : 'mistral-small-latest',
+        model,
         maxTokens: 1024,
       }
     }
     case 'openrouter': {
       const key = process.env.OPENROUTER_API_KEY
       if (!key) return null
-      let model = specificModel
-      if (!model) {
-        try {
-          const models = await fetchFreeModels()
-          if (models.length === 0) return null
-          model = models[modelIndex % models.length]
-          modelIndex++
-        } catch {
-          return null
-        }
-      }
       return {
         url: 'https://openrouter.ai/api/v1/chat/completions',
         headers: {
@@ -643,7 +987,10 @@ async function streamCompletion(
     }),
     signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
   })
-  if (!res.ok || !res.body) throw new Error(`stream HTTP ${res.status}`)
+  if (!res.ok || !res.body) {
+    const detail = await res.text().catch(() => '')
+    throw new Error(`stream HTTP ${res.status}${detail ? ` — ${bodyError(detail)}` : ''}`)
+  }
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -709,6 +1056,7 @@ export async function chat(
       : provider === 'openrouter' ? ['openrouter', 'groq', 'mistral']
       : ['groq', 'mistral', 'openrouter']
 
+    const visionFailures: string[] = []
     for (const p of order) {
       try {
         if (p === 'groq' && process.env.GROQ_API_KEY) {
@@ -731,8 +1079,11 @@ export async function chat(
           ]
           return sanitizeHTML(await openrouterChat(visionMessages))
         }
-      } catch {}
+      } catch (err) {
+        visionFailures.push(`${p}: ${errText(err)}`)
+      }
     }
+    console.error('[ai] vision failed →', visionFailures.join(' | '))
     return '❌ Image analysis unavailable right now.'
   }
 
@@ -742,48 +1093,140 @@ export async function chat(
     { role: 'user', content: userContent }
   ]
 
-  // Streaming path — progressive message edits while tokens arrive. If
+  // Streaming path — progressive message edits while tokens arrive. Each
+  // provider is tried with its live model candidates (user pick first). If
   // streaming fails for every candidate we fall through to the regular
   // non-streaming chain so the user still gets an answer.
   if (onChunk) {
-    const order = provider === 'auto' ? ['zen', 'groq', 'mistral', 'openrouter'] : [provider]
+    const order = provider === 'auto' ? MODEL_PROVIDER_ORDER : [provider]
     for (const p of order) {
+      let models: string[]
       try {
-        const config = await streamConfig(p, specificModel)
-        if (!config) continue
-        const text = await streamCompletion(config, messages, onChunk)
-        return sanitizeHTML(text)
-      } catch {}
+        models = await providerModelsToTry(p, specificModel)
+      } catch {
+        continue
+      }
+      for (const model of models) {
+        try {
+          const config = streamConfig(p, model)
+          if (!config) break
+          const text = await streamCompletion(config, messages, onChunk)
+          return sanitizeHTML(text)
+        } catch (err) {
+          console.error(`[ai] stream ${p} (${model}) failed:`, errText(err))
+          // A timeout on one model will likely time out on the next too —
+          // move on to the next provider instead of burning more time.
+          if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) break
+        }
+      }
     }
   }
 
-  if (provider === 'zen') {
-    try { return sanitizeHTML(await zenChat(messages, specificModel)) } catch {}
-    return '❌ Zen unavailable. Try /model auto to use fallback.'
+  const runProvider = async (p: string, model?: string): Promise<string> => {
+    switch (p) {
+      case 'zen': return zenChat(messages, model)
+      case 'groq': return groqChat(messages, model)
+      case 'mistral': return mistralChat(messages, model)
+      case 'openrouter': return openrouterChat(messages, model)
+      default: throw new Error(`Unknown provider: ${p}`)
+    }
   }
-  if (provider === 'groq') {
-    try { return sanitizeHTML(await groqChat(messages)) } catch {}
-    return '❌ Groq unavailable. Try /model auto to use fallback.'
+
+  const labels: Record<string, string> = {
+    zen: 'Zen', groq: 'Groq', mistral: 'Mistral', openrouter: 'OpenRouter',
   }
-  if (provider === 'mistral') {
-    const mistralModel = specificModel ? MISTRAL_MODELS[specificModel] ?? specificModel : 'mistral-small-latest'
-    try { return sanitizeHTML(await mistralChat(messages, mistralModel)) } catch {}
-    return '❌ Mistral unavailable. Try /model auto to use fallback.'
-  }
-  if (provider === 'openrouter') {
-    try { return sanitizeHTML(await openrouterChat(messages, specificModel)) } catch {}
-    return '❌ OpenRouter unavailable. Try /model auto to use fallback.'
+  if (labels[provider]) {
+    try {
+      return sanitizeHTML(await runProvider(provider, specificModel))
+    } catch (err) {
+      console.error(`[ai] ${provider} failed:`, errText(err))
+      return `❌ ${labels[provider]} unavailable. Try /model auto to use fallback.`
+    }
   }
   if (provider === 'pollinations') {
     return '❌ Pollinations is for image generation only. Use /model auto instead.'
   }
 
   // Auto fallback chain — text only, no pollinations
-  try { return sanitizeHTML(await zenChat(messages)) } catch {}
-  try { return sanitizeHTML(await groqChat(messages)) } catch {}
-  try { return sanitizeHTML(await mistralChat(messages)) } catch {}
-  try { return sanitizeHTML(await openrouterChat(messages)) } catch {}
+  const failures: string[] = []
+  for (const p of MODEL_PROVIDER_ORDER) {
+    if (!isProviderConfigured(p)) {
+      failures.push(`${p}: not configured`)
+      continue
+    }
+    try {
+      return sanitizeHTML(await runProvider(p))
+    } catch (err) {
+      failures.push(`${p}: ${errText(err)}`)
+      console.error(`[ai] ${p} failed:`, errText(err))
+    }
+  }
+  console.error('[ai] all providers failed →', failures.join(' | '))
+  if (failures.every(f => f.endsWith('not configured'))) {
+    return '❌ No AI provider is configured. Ask the admin to set a provider API key.'
+  }
   return '❌ All AI providers unavailable. Try again later.'
+}
+
+// ─── Admin diagnostics (/aistatus) ───────────────────────────────────────────
+// Sends a tiny chat request per configured provider so the admin can see the
+// exact error (bad key, retired model, 429 quota, rate limit, ...).
+export async function checkProvider(provider: ModelProvider): Promise<{ ok: boolean; model?: string; detail: string }> {
+  const envVar = MODEL_PROVIDER_ENV[provider]
+  const key = process.env[envVar]
+  if (!key) return { ok: false, detail: `No API key set (${envVar})` }
+  try {
+    let model: string
+    let url: string
+    if (provider === 'zen') {
+      model = (await getZenModelList())[0]
+      url = `${ZEN_API_BASE}/chat/completions`
+    } else if (provider === 'groq') {
+      let live: string[]
+      try { live = await getGroqModelList() } catch { live = GROQ_FALLBACK_MODELS }
+      model = live[0]
+      url = `${GROQ_API_BASE}/chat/completions`
+    } else if (provider === 'mistral') {
+      let live: string[]
+      try { live = await getMistralModelList() } catch { live = MISTRAL_FALLBACK_MODELS }
+      model = live[0]
+      url = `${MISTRAL_API_BASE}/chat/completions`
+    } else {
+      const live = await getFreeModelList()
+      if (live.length === 0) return { ok: false, detail: 'No free chat models returned' }
+      model = live[0]
+      url = 'https://openrouter.ai/api/v1/chat/completions'
+    }
+    if (!model) return { ok: false, detail: 'Model list is empty' }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+    }
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = 'https://kurotgbot.vercel.app'
+      headers['X-Title'] = 'KuroTGBot'
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'Reply with OK.' }],
+        max_tokens: 128,
+      }),
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) {
+      const detail = bodyError(await res.text().catch(() => ''))
+      return { ok: false, model, detail: `HTTP ${res.status}${detail ? ` — ${detail}` : ''}` }
+    }
+    const data = await res.json().catch(() => null)
+    const content = data?.choices?.[0]?.message?.content
+    if (!content || !String(content).trim()) return { ok: false, model, detail: 'Empty response' }
+    return { ok: true, model, detail: 'Working' }
+  } catch (err) {
+    return { ok: false, detail: errText(err).slice(0, 180) }
+  }
 }
 
 export function fileToGenerativePart(data: Buffer, mimeType: string) {

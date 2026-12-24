@@ -7,6 +7,7 @@ import { adminCallback, adminCommand } from './helpers'
 import { getAdminId } from '../access'
 import { escapeHTML } from '../html'
 import { formatDate, errMsg, sleep } from '../util'
+import { checkProvider, MODEL_PROVIDER_ORDER, type ModelProvider } from '../ai'
 import {
   approveUser, revokeUser, banUser, unbanUser,
   removePendingUser, getPendingUsers,
@@ -287,5 +288,27 @@ export function registerAdminHandlers(bot: Bot): void {
         : '✅ <b>Maintenance mode OFF</b> — bot is back online.',
       { parse_mode: 'HTML' }
     )
+  })
+
+  adminCommand(bot, 'aistatus', async (ctx) => {
+    const msg = await ctx.reply('🔌 Checking AI providers...')
+    const results = await Promise.all(
+      MODEL_PROVIDER_ORDER.map(async (p: ModelProvider) => ({ provider: p, ...(await checkProvider(p)) })),
+    )
+    const meta: Record<ModelProvider, { icon: string; label: string }> = {
+      zen: { icon: '🧠', label: 'OpenCode Zen' },
+      groq: { icon: '⚡', label: 'Groq' },
+      mistral: { icon: '🇫🇷', label: 'Mistral' },
+      openrouter: { icon: '🔀', label: 'OpenRouter' },
+    }
+    const lines = results.map(r => {
+      const m = meta[r.provider]
+      const status = r.ok ? '🟢' : '🔴'
+      const model = r.model ? `\n   model: <code>${escapeHTML(r.model)}</code>` : ''
+      return `${status} ${m.icon} <b>${m.label}</b> — ${escapeHTML(r.detail)}${model}`
+    }).join('\n\n')
+    const up = results.filter(r => r.ok).length
+    const text = `🔌 <b>AI Provider Status</b> (${up}/${results.length} working)\n\n${lines}\n\n<i>Providers without an API key in Vercel env are reported as not set.</i>`
+    await ctx.api.editMessageText(ctx.chat.id, msg.message_id, text, { parse_mode: 'HTML' }).catch(() => {})
   })
 }

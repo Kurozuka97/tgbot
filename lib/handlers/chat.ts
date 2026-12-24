@@ -17,8 +17,6 @@ import { t, getUserLang } from '../i18n'
 import {
   chat,
   getHistory, appendExchange,
-  setUserProvider,
-  getPendingModelSelection, clearPendingModelSelection,
   type OnChunk,
 } from '../ai'
 import { trackUsage } from '../firebase'
@@ -82,27 +80,6 @@ export function registerChatHandlers(bot: Bot): void {
     let text = ctx.message.text
     if (inGroup) text = stripBotMention(ctx, text)
     if (!text) return
-
-    // Number reply for /model mistral|openrouter — the pending list lives in
-    // Firestore (tgbot_prefs.pendingModel), not in memory, so it survives
-    // serverless cold starts and instance switches.
-    const pending = await getPendingModelSelection(userId)
-    if (pending) {
-      const num = parseInt(text.trim(), 10)
-      if (Number.isNaN(num) || num < 1 || num > pending.models.length) {
-        await ctx.reply(`❌ Invalid. Pick 1–${pending.models.length}, or /model auto to cancel.`)
-        return
-      }
-      const selected = pending.models[num - 1]
-      await clearPendingModelSelection(userId)
-      await setUserProvider(userId, pending.provider, selected)
-      const label = pending.provider === 'mistral' ? 'Mistral model' : 'Model'
-      await ctx.reply(
-        `✅ <b>${label} selected!</b>\n\n<code>${escapeHTML(selected)}</code>\n\nAll messages will use this model now.`,
-        { parse_mode: 'HTML' }
-      )
-      return
-    }
 
     // Unknown commands fall through to here (they aren't registered anywhere).
     // Don't feed them to the AI — tell the user instead (private chats only;

@@ -92,7 +92,7 @@ Styles: <code>--anime</code> <code>--realistic</code> <code>--pixel</code> <code
   'help.cat.settings': `⚙️ <b>Settings</b>
 
 <code>/settings</code> — open the settings panel
-<code>/model</code> — switch AI provider
+<code>/model</code> — fetch live models &amp; tap to pick provider/model
 <code>/persona</code> — switch AI personality
 <code>/lang en|ms</code> — change UI language`,
 
@@ -146,7 +146,8 @@ Use the bot in any chat without adding it — type <code>@botname &lt;query&gt;<
 <code>/logs</code> — audit log
 <code>/broadcast &lt;message&gt;</code> — message all users
 <code>/stats</code> — usage statistics
-<code>/maintenance on|off</code> — lock/unlock the bot`,
+<code>/maintenance on|off</code> — lock/unlock the bot
+<code>/aistatus</code> — test every AI provider (keys, live models, errors)`,
 
   // ── /start flow ──────────────────────────────────────────────────────────
   'start.welcome': `👋 Hey <b>{name}</b>!
@@ -259,7 +260,7 @@ Gaya: <code>--anime</code> <code>--realistic</code> <code>--pixel</code> <code>-
   'help.cat.settings': `⚙️ <b>Tetapan</b>
 
 <code>/settings</code> — buka papan tetapan
-<code>/model</code> — tukar provider AI
+<code>/model</code> — ambil model langsung &amp; ketik untuk pilih penyedia/model
 <code>/persona</code> — tukar personaliti AI
 <code>/lang en|ms</code> — tukar bahasa UI`,
 
@@ -313,7 +314,8 @@ Guna bot dalam mana-mana sembang tanpa menambahnya — taip <code>@botname &lt;q
 <code>/logs</code> — log audit
 <code>/broadcast &lt;message&gt;</code> — hantar mesej ke semua pengguna
 <code>/stats</code> — statistik penggunaan
-<code>/maintenance on|off</code> — kunci/buka bot`,
+<code>/maintenance on|off</code> — kunci/buka bot
+<code>/aistatus</code> — uji semua penyedia AI (kunci, model langsung, ralat)`,
 
   // ── /start flow ──────────────────────────────────────────────────────────
   'start.welcome': `👋 Hai <b>{name}</b>!

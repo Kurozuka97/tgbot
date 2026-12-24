@@ -6,6 +6,7 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 ## Features
 
 - 💬 Free-form AI chat with per-user history, personas, and provider switching
+- 🔌 **Live model pickers** — `/model` (or `/settings → Model`) fetches each provider's model catalog live with its API key and shows tap-to-pick inline buttons; retired models roll over automatically to the next live model
 - 🌊 **Streaming answers** — long replies edit into the chat as tokens arrive instead of going silent
 - 🔍 Live web search (`/search`) — DuckDuckGo HTML, no API key needed
 - 📄 Page summarization, code/story/debate generators
@@ -51,8 +52,8 @@ Firestore credentials.
 | `BOT_TOKEN` | yes | Telegram bot token from @BotFather |
 | `ADMIN_ID` | yes | Your numeric Telegram user ID |
 | `WEBHOOK_SECRET` | yes | Random secret (`openssl rand -hex 32`) validated per request |
-| `GROQ_API_KEY` / `MISTRAL_API_KEY` / `OPENROUTER_API_KEY` | one of | AI chat providers |
-| `OPENCODE_ZEN_API_KEY` | no | Free Zen models (MiMo etc.) for `/model zen` |
+| `GROQ_API_KEY` / `MISTRAL_API_KEY` / `OPENROUTER_API_KEY` | one of | AI chat providers (model lists fetched live) |
+| `OPENCODE_ZEN_API_KEY` | no | Free Zen models for `/model zen` (model list fetched live) |
 | `GEMINI_API_KEY` | no (free images) | `/imagine` + `/sticker` via Gemini free tier — get a key at [AI Studio](https://aistudio.google.com/apikey), ~500 images/day, no credit card |
 | `OPENROUTER_API_KEY` | alt for images | Paid image fallback (~$0.01–0.04/image) when `GEMINI_API_KEY` is unset |
 | `FIREBASE_PROJECT_ID` / `FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY` | yes | Firestore service account |
@@ -63,6 +64,13 @@ Firestore credentials.
 
 > **Voice transcription** reuses `GROQ_API_KEY` (Whisper is free on Groq's
 > tier) — no extra key needed.
+>
+> **Model names are not hardcoded.** `/model` and `/settings → Model` fetch the
+> live model catalog from each provider (Groq, Mistral, OpenRouter free chat
+> models, OpenCode Zen free models) and show tap-to-pick inline buttons. If a
+> picked model is retired or rate-limited, chat falls back to the next live
+> model. Run `/aistatus` in Telegram as admin to test every provider and see
+> the exact error (missing key, HTTP 429, etc.).
 
 ### 3. Deploy to Vercel
 
@@ -182,4 +190,7 @@ chat. Registering a new command after the catch-alls will silently shadow it.
 - `/allow <id>` approves (and un-bans), `/revoke <id>` removes access,
   `/ban <id>` / `/unban <id>` control permanent bans.
 - `/maintenance on|off` locks the bot for everyone except the admin.
+- `/aistatus` tests every AI provider (API key present, live model list, tiny
+  completion call) and reports the exact error per provider — use it first
+  when chat says "All AI providers unavailable".
 - Admin gets an extra 👑 Admin category in `/help` (button + `/help admin`).
