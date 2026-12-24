@@ -30,6 +30,8 @@ import {
   normalizeNoteKey, saveNote, getNote, listNotes, deleteNote,
   setAfk, clearAfk, getAfk,
   getWelcomeConfig, setWelcomeConfig, MAX_WELCOME_LEN,
+  parseFilterCommand, normalizeFilterKeyword, saveFilter, listFilters, deleteFilter,
+  getGroupSettings, setGroupSetting, type GroupSettings,
 } from '../grouptools'
 
 // Everything user-facing lives in lib/i18n.ts (English + Bahasa Melayu).
@@ -1326,5 +1328,111 @@ export function registerCommands(bot: Bot): void {
       `🏓 <b>Pong!</b>\n⏱️ Round-trip: ${ms} ms\n⏳ Instance uptime: ${uptime}`,
       { parse_mode: 'HTML' }
     ).catch(() => {})
+  })
+
+  // ─── Keyword filters (Ultroid-inspired: /filter keyword reply) ───────────
+
+  userCommand(bot, 'filter', { ai: false }, async (ctx, userId) => {
+    if (!isPrivateChat(ctx) && !(await isGroupAdminOrAdmin(ctx, userId))) {
+      return ctx.reply('⛔ Only group admins can add filters.')
+    }
+    const { keyword: rawKeyword, text: rawText } = parseFilterCommand(ctx.match)
+    const keyword = normalizeFilterKeyword(rawKeyword)
+    if (!keyword) {
+      return ctx.reply(
+        'Usage: /filter <keyword> <reply text> — or reply to a message with /filter <keyword>\n' +
+        'Use quotes for phrases: /filter "good morning" Morning everyone!\n' +
+        'Keywords: 1–64 characters, case-insensitive.'
+      )
+    }
+    const replied = ctx.message?.reply_to_message
+    const repliedText = replied?.text ?? replied?.caption ?? ''
+    const text = (rawText || repliedText).trim()
+    if (!text) return ctx.reply('❌ Nothing to reply with — add text or reply to a message.')
+    const saved = await saveFilter(ctx.chat.id, keyword, text, ctx.from?.id ?? 0)
+    if (!saved) return ctx.reply('❌ Could not save the filter (storage unavailable).')
+    return ctx.reply(
+      `✅ Filter saved for <code>${escapeHTML(keyword)}</code>.\n\n` +
+      `Any message containing that keyword in this chat will trigger the reply.`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  userCommand(bot, 'filters', { ai: false }, async (ctx) => {
+    const list = await listFilters(ctx.chat.id)
+    if (list.length === 0) {
+      return ctx.reply('🔍 No keyword filters in this chat. Add one with /filter <keyword> <reply text>.')
+    }
+    const lines = list.map(f => `• <code>${escapeHTML(f.keyword)}</code> — ${escapeHTML(f.text.slice(0, 60))}${f.text.length > 60 ? '…' : ''}`)
+    return ctx.reply(`🔍 <b>Keyword filters in this chat:</b>\n\n${lines.join('\n')}`, { parse_mode: 'HTML' })
+  })
+
+  userCommand(bot, 'delfilter', { ai: false }, async (ctx, userId) => {
+    if (!isPrivateChat(ctx) && !(await isGroupAdminOrAdmin(ctx, userId))) {
+      return ctx.reply('⛔ Only group admins can delete filters.')
+    }
+    const keyword = normalizeFilterKeyword(ctx.match)
+    if (!keyword) return ctx.reply('Usage: /delfilter <keyword>')
+    const removed = await deleteFilter(ctx.chat.id, keyword)
+    return ctx.reply(
+      removed
+        ? `✅ Deleted filter <code>${escapeHTML(keyword)}</code>.`
+        : `❌ No filter named <code>${escapeHTML(keyword)}</code> in this chat.`,
+      { parse_mode: 'HTML' }
+    )
+  })
+
+  // ─── Moderation toggles (Ultroid-inspired: anti-link / anti-forward / ────
+  //     service cleanup) — group admins only.
+
+  const moderationToggles: Array<{
+    key: keyof GroupSettings
+    label: string
+  }> = [
+    { key: 'antiLink', label: 'Anti-link' },
+    { key: 'antiForward', label: 'Anti-forward' },
+    { key: 'cleanService', label: 'Clean service messages' },
+  ]
+
+  for (const { key, label } of moderationToggles) {
+    const cmd = key === 'antiLink' ? 'antilink' : key === 'antiForward' ? 'antiforward' : 'cleanservice'
+    userCommand(bot, cmd, { ai: false }, async (ctx, userId) => {
+      if (isPrivateChat(ctx)) return ctx.reply(`👥 Use /${cmd} in a group chat.`)
+      const arg = ctx.match.trim().toLowerCase()
+      if (arg === 'on' || arg === 'off') {
+        if (!(await isGroupAdminOrAdmin(ctx, userId))) {
+          return ctx.reply('⛔ Only group admins can change moderation settings.')
+        }
+        try {
+          await setGroupSetting(ctx.chat.id, { [key]: arg === 'on' } as Partial<GroupSettings>)
+        } catch (err) {
+          return ctx.reply(`❌ Failed: ${errMsg(err)}`)
+        }
+        return ctx.reply(
+          arg === 'on'
+            ? `✅ ${label} enabled for this group.`
+            : `✅ ${label} disabled for this group.`
+        )
+      }
+      const settings = await getGroupSettings(ctx.chat.id)
+      return ctx.reply(
+        `🛡️ <b>${label}:</b> ${settings[key] ? '🟢 on' : '🔴 off'}\n\nToggle: /${cmd} on|off`,
+        { parse_mode: 'HTML' }
+      )
+    })
+  }
+
+  userCommand(bot, 'moderation', { ai: false }, async (ctx) => {
+    if (isPrivateChat(ctx)) return ctx.reply('👥 Use /moderation in a group chat.')
+    const settings = await getGroupSettings(ctx.chat.id)
+    const lines = moderationToggles.map(({ key, label }) => {
+      const cmd = key === 'antiLink' ? 'antilink' : key === 'antiForward' ? 'antiforward' : 'cleanservice'
+      return `• ${label}: ${settings[key] ? '🟢 on' : '🔴 off'} — /${cmd} on|off`
+    })
+    return ctx.reply(
+      `🛡️ <b>Moderation settings for this group</b>\n\n${lines.join('\n')}\n\n` +
+      `Admins are never affected. The bot needs <b>Delete messages</b> admin permission to enforce these.`,
+      { parse_mode: 'HTML' }
+    )
   })
 }

@@ -227,3 +227,194 @@ export async function setWelcomeConfig(chatId: number, patch: Partial<WelcomeCon
   if (!db) throw new Error('Welcome settings need Firestore to be configured.')
   await db.collection('group_welcome').doc(String(chatId)).set(patch, { merge: true })
 }
+
+// ─── Keyword filters (Firestore: group_filters, doc `${chatId}_${keyword}`) ──
+
+export const MAX_FILTER_KEYWORD_LEN = 64
+export const MAX_FILTER_TEXT_LEN = 1000
+
+export interface KeywordFilter {
+  chatId: number
+  keyword: string // stored normalized: lowercase, single spaces
+  text: string
+  by: number
+  at: number
+}
+
+/** Normalize a filter keyword; returns null when empty or too long. */
+export function normalizeFilterKeyword(raw: string): string | null {
+  const keyword = raw.trim().toLowerCase().replace(/\s+/g, ' ')
+  if (keyword.length === 0 || keyword.length > MAX_FILTER_KEYWORD_LEN) return null
+  return keyword
+}
+
+/**
+ * Parse `/filter ...` arguments. Supports:
+ *   /filter hello Hi there!            → keyword "hello", text "Hi there!"
+ *   /filter "good morning" Morning!    → keyword "good morning", text "Morning!"
+ * When no text follows, callers fall back to the replied-to message.
+ */
+export function parseFilterCommand(raw: string): { keyword: string; text: string } {
+  const trimmed = raw.trim()
+  const quoted = trimmed.match(/^"([^"]+)"\s*([\s\S]*)$/) ?? trimmed.match(/^'([^']+)'\s*([\s\S]*)$/)
+  if (quoted) return { keyword: quoted[1], text: quoted[2].trim() }
+  const m = trimmed.match(/^(\S+)\s*([\s\S]*)$/)
+  if (!m) return { keyword: '', text: '' }
+  return { keyword: m[1], text: m[2].trim() }
+}
+
+export function filterDocId(chatId: number, keyword: string): string {
+  // encodeURIComponent keeps arbitrary keywords safe as a Firestore doc id.
+  return `${chatId}_${encodeURIComponent(keyword)}`
+}
+
+/** Filter with the longest keyword that appears (case-insensitive) in the text. */
+export function matchKeywordFilter<T extends { keyword: string; text: string }>(
+  text: string,
+  filters: ReadonlyArray<T>,
+): T | null {
+  const haystack = text.toLowerCase()
+  let best: T | null = null
+  for (const f of filters) {
+    if (haystack.includes(f.keyword) && (!best || f.keyword.length > best.keyword.length)) {
+      best = f
+    }
+  }
+  return best
+}
+
+export async function saveFilter(chatId: number, keywordRaw: string, text: string, by: number): Promise<KeywordFilter | null> {
+  if (!db) return null
+  const keyword = normalizeFilterKeyword(keywordRaw)
+  if (!keyword) return null
+  const filter: KeywordFilter = {
+    chatId,
+    keyword,
+    text: text.slice(0, MAX_FILTER_TEXT_LEN),
+    by,
+    at: Date.now(),
+  }
+  await db.collection('group_filters').doc(filterDocId(chatId, keyword)).set(filter)
+  filtersCache.delete(chatId)
+  return filter
+}
+
+// Per-instance cache: group messages would otherwise cost one Firestore query
+// each. 30s TTL keeps multiple serverless instances reasonably fresh; local
+// writes invalidate immediately.
+const FILTER_CACHE_TTL_MS = 30_000
+const filtersCache = new Map<number, { items: KeywordFilter[]; at: number }>()
+
+export async function listFilters(chatId: number): Promise<KeywordFilter[]> {
+  if (!db) return []
+  const cached = filtersCache.get(chatId)
+  if (cached && Date.now() - cached.at < FILTER_CACHE_TTL_MS) return cached.items
+  try {
+    // Single-field equality — no composite index needed.
+    const snap = await db.collection('group_filters').where('chatId', '==', chatId).get()
+    const items = snap.docs
+      .map(d => d.data() as KeywordFilter)
+      // Longest keyword first → the most specific filter wins.
+      .sort((a, b) => b.keyword.length - a.keyword.length || a.keyword.localeCompare(b.keyword))
+    filtersCache.set(chatId, { items, at: Date.now() })
+    return items
+  } catch (error) {
+    console.error('[grouptools] listFilters failed:', error)
+    return []
+  }
+}
+
+export async function deleteFilter(chatId: number, keywordRaw: string): Promise<boolean> {
+  if (!db) return false
+  const keyword = normalizeFilterKeyword(keywordRaw)
+  if (!keyword) return false
+  try {
+    const ref = db.collection('group_filters').doc(filterDocId(chatId, keyword))
+    const doc = await ref.get()
+    if (!doc.exists) return false
+    await ref.delete()
+    filtersCache.delete(chatId)
+    return true
+  } catch (error) {
+    console.error('[grouptools] deleteFilter failed:', error)
+    return false
+  }
+}
+
+// ─── Moderation settings (Firestore: group_settings, doc chatId) ────────────
+
+export interface GroupSettings {
+  antiLink: boolean
+  antiForward: boolean
+  cleanService: boolean
+}
+
+const DEFAULT_SETTINGS: GroupSettings = { antiLink: false, antiForward: false, cleanService: false }
+const SETTINGS_CACHE_TTL_MS = 30_000
+const settingsCache = new Map<number, { value: GroupSettings; at: number }>()
+
+export async function getGroupSettings(chatId: number): Promise<GroupSettings> {
+  if (!db) return DEFAULT_SETTINGS
+  const cached = settingsCache.get(chatId)
+  if (cached && Date.now() - cached.at < SETTINGS_CACHE_TTL_MS) return cached.value
+  try {
+    const doc = await db.collection('group_settings').doc(String(chatId)).get()
+    const d = (doc.exists ? doc.data() : {}) as Partial<GroupSettings>
+    const value: GroupSettings = {
+      antiLink: d.antiLink === true,
+      antiForward: d.antiForward === true,
+      cleanService: d.cleanService === true,
+    }
+    settingsCache.set(chatId, { value, at: Date.now() })
+    return value
+  } catch (error) {
+    console.error('[grouptools] getGroupSettings failed:', error)
+    return DEFAULT_SETTINGS
+  }
+}
+
+export async function setGroupSetting(chatId: number, patch: Partial<GroupSettings>): Promise<void> {
+  if (!db) throw new Error('Group settings need Firestore to be configured.')
+  await db.collection('group_settings').doc(String(chatId)).set(patch, { merge: true })
+  settingsCache.delete(chatId)
+}
+
+// ─── Moderation detectors (pure, unit-tested) ────────────────────────────────
+
+const LINK_ENTITY_TYPES = new Set(['url', 'text_link'])
+
+/** True when text/entities contain a link (Telegram entities + plain fallback). */
+export function containsLink(
+  text: string,
+  entities?: ReadonlyArray<{ type: string }>,
+): boolean {
+  if (entities) {
+    for (const entity of entities) {
+      if (LINK_ENTITY_TYPES.has(entity.type)) return true
+    }
+  }
+  // Fallback for links Telegram didn't flag as entities (or captions/plain text).
+  return /(?:^|\s)(?:https?:\/\/|www\.|t\.me\/|telegram\.me\/|telegram\.dog\/)/i.test(text)
+}
+
+/** True when the message is a forward (new forward_origin or legacy fields). */
+export function isForwarded(message: object): boolean {
+  const m = message as Record<string, unknown>
+  return Boolean(m.forward_origin || m.forward_from || m.forward_from_chat || m.forward_sender_name)
+}
+
+// Service-message fields bots can receive in groups (join/leave/title/pin…).
+const SERVICE_MESSAGE_FIELDS = [
+  'new_chat_members', 'left_chat_member', 'new_chat_title', 'new_chat_photo',
+  'delete_chat_photo', 'group_chat_created', 'supergroup_chat_created',
+  'channel_chat_created', 'migrate_to_chat_id', 'migrate_from_chat_id',
+  'pinned_message', 'message_auto_delete_timer_changed', 'video_chat_scheduled',
+  'video_chat_started', 'video_chat_ended', 'video_chat_participants_invited',
+  'forum_topic_created', 'forum_topic_edited', 'forum_topic_closed',
+  'forum_topic_reopened', 'general_forum_topic_hidden', 'general_forum_topic_unhidden',
+]
+
+export function isServiceMessage(message: object): boolean {
+  const m = message as Record<string, unknown>
+  return SERVICE_MESSAGE_FIELDS.some(field => field in m)
+}

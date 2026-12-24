@@ -19,7 +19,7 @@ Google Firestore + Groq / Mistral / OpenRouter AI providers. Deploys to Vercel.
 - 🌐 **English / Bahasa Melayu UI** (`/lang`, follows your Telegram language by default)
 - ⚙️ **Interactive `/settings` panel** — persona, model, quota, memory, language in one button menu
 - 👥 **Group chat mode** — @mention or reply to the bot in groups; per-chat shared memory
-- 🧰 **Group tools** — saved notes/filters (`/save`, `#key` auto-reply), AFK auto-reply (`/afk`), welcome messages (`/setwelcome`), plus `/id`, `/info`, `/ping`
+- 🧰 **Group tools** — notes (`/save`, `#key` auto-reply), keyword filters (`/filter`), AFK auto-reply (`/afk`), welcome messages (`/setwelcome`), moderation (`/antilink`, `/antiforward`, `/cleanservice`), plus `/id`, `/info`, `/ping`
 - 🎮 Fun & utility: jokes, QR, calculator, URL shortener, currency, time,
   Base64/URL encode, MD5/SHA256 hash, GitHub search
 - 🌤️ Real-time weather (`/weather`) via Open-Meteo — free, no API key
@@ -139,14 +139,20 @@ apply to this project):
 
 | Feature | Commands | Notes |
 |---|---|---|
-| **Notes / filters** | `/save <key> <text>` (or reply + `/save <key>`), `/get <key>`, `/notes`, `/delnote <key>` | Scoped per chat. Sending `#key` anywhere in the chat auto-replies with the saved note. Keys: `a-z 0-9 _ -`, max 32 chars |
+| **Notes** | `/save <key> <text>` (or reply + `/save <key>`), `/get <key>`, `/notes`, `/delnote <key>` | Scoped per chat. Sending `#key` anywhere in the chat auto-replies with the saved note. Keys: `a-z 0-9 _ -`, max 32 chars |
+| **Keyword filters** | `/filter <keyword> <text>` (or reply + `/filter <keyword>`), `/filters`, `/delfilter <keyword>` | Group admins (or bot admin). Any message containing the keyword gets the reply; longest matching keyword wins; case-insensitive. Quote phrases: `/filter "good morning" Hi!` |
 | **AFK** | `/afk [reason]`, `/afk off` | In groups, replying to or @mentioning an AFK user gets an auto-reply. The AFK user's next message clears it. |
+| **Moderation** | `/antilink on\|off`, `/antiforward on\|off`, `/cleanservice on\|off`, `/moderation` | Group admins only. Deletes matching messages from non-admins (links, forwards, service messages like join/leave/title/pin). Admins are never affected. |
 | **Welcome** | `/welcome on\|off`, `/setwelcome <text>` | Group admins only. Placeholders: `{mention}`, `{name}`, `{username}`, `{chat}`. Greets `new_chat_members`. |
 | **Info / health** | `/id`, `/info [@user\|id]` (or reply), `/ping` | `/info` shows ID, username, bio (when available) and AFK state |
 
-> **Privacy mode:** the `#key` auto-replies and AFK pings need the bot to see
-> ordinary group messages. Disable privacy mode in @BotFather (`/setprivacy` →
-> Disable) or make the bot a group admin.
+> **Privacy mode:** the `#key` auto-replies, keyword filters, moderation and
+> AFK pings need the bot to see ordinary group messages. Disable privacy mode
+> in @BotFather (`/setprivacy` → Disable) or make the bot a group admin.
+>
+> **Moderation permission:** to delete messages the bot must be a group admin
+> with the **Delete messages** permission — otherwise deletions fail silently
+> and are logged server-side.
 
 ### Reminder delivery
 

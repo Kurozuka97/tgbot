@@ -68,6 +68,13 @@ const EN: Record<string, string> = {
 /notes — list saved notes
 /get &lt;key&gt; — show a saved note
 /delnote &lt;key&gt; — delete a saved note
+/filter &lt;keyword&gt; &lt;text&gt; — auto-reply when the keyword is mentioned (group admins)
+/filters — list keyword filters
+/delfilter &lt;keyword&gt; — delete a keyword filter
+/antilink on|off — delete links from non-admins (group admins)
+/antiforward on|off — delete forwarded messages from non-admins (group admins)
+/cleanservice on|off — auto-delete service messages (group admins)
+/moderation — show moderation settings
 /welcome on|off — toggle welcome messages (group admins)
 /setwelcome &lt;text&gt; — set welcome text ({name} {mention} {chat} {username})
 /id — show chat &amp; user IDs
@@ -177,6 +184,13 @@ const MS: Record<string, string> = {
 /notes — senarai nota tersimpan
 /get &lt;kunci&gt; — papar nota tersimpan
 /delnote &lt;kunci&gt; — padam nota tersimpan
+/filter &lt;kata kunci&gt; &lt;teks&gt; — balas automatik bila kata kunci disebut (admin kumpulan)
+/filters — senarai penapis kata kunci
+/delfilter &lt;kata kunci&gt; — padam penapis kata kunci
+/antilink on|off — padam pautan daripada bukan admin (admin kumpulan)
+/antiforward on|off — padam mesej yang diteruskan daripada bukan admin (admin kumpulan)
+/cleanservice on|off — padam automatik mesej servis (admin kumpulan)
+/moderation — tunjuk tetapan moderasi
 /welcome on|off — togol mesej aluan (admin kumpulan)
 /setwelcome &lt;teks&gt; — tetapkan teks aluan ({name} {mention} {chat} {username})
 /id — tunjuk ID sembang &amp; pengguna
